@@ -1,3 +1,5 @@
+import jsQR from 'jsqr'
+
 const root = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 const toast = document.querySelector('#toast')
@@ -861,14 +863,14 @@ function checkoutNavigate(value) {
 }
 
 function scanImage(source,width,height) {
-  if (!window.jsQR || !width || !height) return null
+  if (!width || !height) return null
   const scale = Math.min(1,900 / Math.max(width,height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1,Math.floor(width * scale))
   canvas.height = Math.max(1,Math.floor(height * scale))
   const context = canvas.getContext('2d',{willReadFrequently:true})
   context.drawImage(source,0,0,canvas.width,canvas.height)
-  return window.jsQR(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height)?.data ?? null
+  return jsQR(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height)?.data ?? null
 }
 
 function qrError(error) {

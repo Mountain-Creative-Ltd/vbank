@@ -1,4 +1,5 @@
 node_modules/
+.next/
 data/
 *.sqlite
 *.sqlite-shm

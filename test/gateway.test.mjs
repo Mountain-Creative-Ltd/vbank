@@ -62,6 +62,39 @@ async function launch(t, dbPath = ':memory:', options = {}) {
   return { ...app, close, request, login, authorize, orderBody, instrumentNumber }
 }
 
+test('Next page dispatch preserves gateway routes and the separate checkout frame policy', async t => {
+  const rendered = []
+  const app = await launch(t,':memory:',{ renderPage(request,response) {
+    rendered.push(request.url)
+    assert.equal(request.headers['content-security-policy'],response.getHeader('content-security-policy'))
+    response.end('Next page')
+  } })
+  const landing = await app.request('/?landing=1')
+  const docs = await app.request('/docs')
+  const landingPolicy = landing.headers.get('content-security-policy')
+  assert.equal(landing.result,'Next page')
+  assert.equal(docs.result,'Next page')
+  assert.match(landingPolicy,/script-src 'self' 'nonce-[^']+'/)
+  assert.match(landingPolicy,/frame-ancestors 'none'/)
+  assert.doesNotMatch(landingPolicy,/unsafe-eval/)
+  assert.notEqual(landingPolicy,docs.headers.get('content-security-policy'))
+  assert.equal((await app.request('/public/docs')).code,200)
+  assert.equal((await app.request('/checkout/00000000-0000-0000-0000-000000000000')).code,404)
+  assert.equal((await app.request('/pay/00000000-0000-0000-0000-000000000000')).code,404)
+
+  const cookie = await app.login('merchant001')
+  const { token } = await app.authorize(cookie,'APP-001')
+  const order = await app.request('/v3/api/Transactions/SubmitOrderRequest',{ token,body:app.orderBody('NEXT-ORDER') })
+  const link = await app.request('/native/api/PaymentLinks/Create',{ token,body:{ title:'Next link',amount:50,currency:'EUR' } })
+  const checkoutPaths = ['/checkout/' + order.result.order_tracking_id,new URL(link.result.url).pathname]
+  for (const path of checkoutPaths) {
+    const checkout = await app.request(path)
+    assert.equal(checkout.result,'Next page')
+    assert.doesNotMatch(checkout.headers.get('content-security-policy'),/frame-ancestors/)
+  }
+  assert.deepEqual(rendered,['/?landing=1','/docs',...checkoutPaths])
+})
+
 test('merchant email follows committed actions, survives restart and retries without leaking credentials', async t => {
   const directory = await mkdtemp(join(tmpdir(),'vbank-mail-'))
   let app, restarted
@@ -175,7 +208,6 @@ test('fixture counts, payment capture, idempotency, isolation and ledger reconci
   assert.equal((await app.request(create,{body,token,key:'place-10001'})).result.order_tracking_id,tracking)
   assert.equal((await app.request(create,{body:{...body,amount:10},token,key:'place-10001'})).code,409)
   assert.equal((await app.request(create,{body,token})).code,409)
-  assert.equal((await app.request('/checkout/' + tracking)).code,200)
   assert.ok(!Object.hasOwn((await app.request('/public/checkout/' + tracking)).result,'instruments'))
   const status = '/v3/api/Transactions/GetTransactionStatus?orderTrackingId=' + tracking
   assert.equal((await app.request(status,{token})).result.status_code,0)
@@ -232,8 +264,6 @@ test('OpenAPI and the portal reference document each registered merchant operati
   assert.ok(docs.result.routes.every(route => route.description && route.response))
   const guide = await app.request('/portal/download/api-guide',{cookie})
   assert.match(guide.result,/vbank\.mountaincre8\.com/)
-  const publicPage = await app.request('/docs')
-  assert.equal(publicPage.code,200)
   const publicDocs = await app.request('/public/docs')
   assert.equal(publicDocs.code,200)
   assert.equal(publicDocs.result.routes.length,37)

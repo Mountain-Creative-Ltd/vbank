@@ -1,8 +1,8 @@
 import { createServer } from 'node:http'
+import { randomBytes } from 'node:crypto'
 import { createReadStream, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { openDatabase, hash, DEMO_PASSWORD, passwordHash, verifyPassword, fixtureStatuses, currencies } from './db.mjs'
 import { engine, ensure, field, InputError, major, nowFor, callbackUrl, transaction, paymentOutcomes } from './engine.mjs'
 import { gateway } from './api.mjs'
@@ -29,15 +29,12 @@ const guideSections = guideTokens.flatMap((token,index) => {
 const developerGuide = { html:markdown.renderer.render(guideTokens,markdown.options,{}),sections:guideSections }
 const staticFiles = {
   '/assets/styles.css': ['public/styles.css', 'text/css; charset=utf-8'],
-  '/assets/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
   '/assets/icons.svg': ['node_modules/lucide/sprite.svg', 'image/svg+xml'],
-  '/assets/jsqr.js': ['node_modules/jsqr/dist/jsQR.js', 'text/javascript; charset=utf-8'],
   '/assets/favicon.svg': ['public/favicon.svg', 'image/svg+xml'],
   '/assets/vbank-logo.png': ['public/vbank-logo.png', 'image/png'],
   '/assets/vbank-logo-dark.png': ['public/vbank-logo-dark.png', 'image/png'],
   '/assets/vbank-card-front.png': ['public/vbank-card-front.png', 'image/png'],
   '/assets/vbank-card-back.png': ['public/vbank-card-back.png', 'image/png'],
-  '/assets/checkout.js': ['public/checkout.js', 'text/javascript; charset=utf-8'],
   '/assets/inter.woff2': ['node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', 'font/woff2']
 }
 const securityHeaders = {
@@ -45,6 +42,12 @@ const securityHeaders = {
   'referrer-policy': 'no-referrer',
   'permissions-policy': 'camera=(self), microphone=(), geolocation=()',
   'cache-control': 'no-store'
+}
+
+function pagePolicy({ checkout = false, dev = false, nonce } = {}) {
+  const script = ["'self'", nonce && `'nonce-${nonce}'`, dev && "'unsafe-eval'"].filter(Boolean).join(' ')
+  return `default-src 'none'; script-src ${script}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; ` +
+    "font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'" + (checkout ? '' : "; frame-ancestors 'none'")
 }
 
 function json(response, status, data, headers = {}) {
@@ -71,14 +74,12 @@ async function readJson(request) {
   return body
 }
 
-async function serve(response, file, type, head = false, checkout = false) {
+async function serve(response, file, type, head = false) {
   const url = new URL(file, source)
   const info = await stat(url)
-  const frame = checkout ? '' : "frame-ancestors 'none'; "
   response.writeHead(200, {
     ...securityHeaders, 'content-type': type, 'content-length': info.size,
-    'content-security-policy': "default-src 'none'; " + frame +
-      "script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+    'content-security-policy': pagePolicy()
   })
   if (head) response.end()
   else createReadStream(url).on('error', error => response.destroy(error)).pipe(response)
@@ -166,6 +167,17 @@ export function createApp(options = {}) {
     }
   }
 
+  function renderPage(request, response, checkout = false) {
+    ensure(options.renderPage, 'This server only serves the VBank API.', 404, 'not_found')
+    const nonce = randomBytes(16).toString('base64')
+    const policy = pagePolicy({ checkout, dev:options.dev, nonce })
+    // Next reads the request policy and applies its nonce to framework scripts.
+    request.headers['content-security-policy'] = policy
+    for (const [name,value] of Object.entries(securityHeaders)) response.setHeader(name,value)
+    response.setHeader('content-security-policy',policy)
+    return options.renderPage(request,response)
+  }
+
   const server = createServer(async (request, response) => {
     const method = request.method
     const token = sessionCookie(request)
@@ -174,6 +186,7 @@ export function createApp(options = {}) {
       const path = url.pathname
       const canRead = method === 'GET' || method === 'HEAD'
       const input = Object.fromEntries(url.searchParams)
+      if (options.renderPage && path.startsWith('/_next/')) return await options.renderPage(request,response)
       if (path === '/health' && canRead) return json(response, 200, { status: 'ok', storage: 'SQLite' })
       if (path === '/openapi.json' && method === 'GET') return json(response, 200, contract)
       if (path === '/public/docs' && method === 'GET') {
@@ -258,7 +271,7 @@ export function createApp(options = {}) {
         const link = get('SELECT * FROM links WHERE id=? AND active=1', begin[1])
         ensure(link, 'Payment link is unavailable.', 404, 'not_found')
         bank.loadApp(link.app_id)
-        return await serve(response, 'public/checkout.html', 'text/html; charset=utf-8', method === 'HEAD', true)
+        return await renderPage(request,response,true)
       }
       const image = /^\/qr\/([a-f0-9-]+)\.svg$/.exec(path)
       if (image && canRead) {
@@ -285,7 +298,7 @@ export function createApp(options = {}) {
       const checkout = /^\/(checkout|public\/checkout)\/([a-f0-9-]+)$/.exec(path)
       if (checkout && checkout[1] === 'checkout' && canRead) {
         atomic(() => publicOrder(checkout[2]))
-        return await serve(response, 'public/checkout.html', 'text/html; charset=utf-8', method === 'HEAD', true)
+        return await renderPage(request,response,true)
       }
       if (checkout && checkout[1] === 'public/checkout') {
         const body = method === 'POST' ? await readJson(request) : null
@@ -301,7 +314,7 @@ export function createApp(options = {}) {
         })
         return json(response, 200, value)
       }
-      if ((path === '/' || path === '/docs') && canRead) return await serve(response, 'public/index.html', 'text/html; charset=utf-8', method === 'HEAD')
+      if ((path === '/' || path === '/docs') && canRead) return await renderPage(request,response)
       ensure(false, 'Page was not found.', 404, 'not_found')
     } catch (error) {
       if (!(error instanceof InputError)) console.error(error)
@@ -342,9 +355,4 @@ export function createApp(options = {}) {
     email.stop()
   })
   return { server, config, store, bank, inbox, api, email }
-}
-
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const { server, config } = createApp()
-  server.listen(config.port, config.host, () => console.log('Virtual Bank Sandbox is ready at ' + config.origin))
 }

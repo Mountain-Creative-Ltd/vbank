@@ -1,6 +1,6 @@
 # Virtual Bank Sandbox
 
-Virtual Bank is a local payment gateway simulator with Admin, Merchant, and Customer portals. It uses Node.js and SQLite for accounts, credentials, merchant applications, transactions, the double-entry ledger, and background jobs. It supports virtual Visa and Mastercard cards, MTN MoMo, and Airtel Money.
+Virtual Bank is a payment gateway simulator with a Next.js App Router frontend and a Node.js gateway. SQLite stores accounts, applications, transactions, the double-entry ledger, and background jobs. The sandbox supports virtual Visa and Mastercard cards, MTN MoMo, and Airtel Money.
 
 ## Run locally
 
@@ -9,8 +9,11 @@ Use Node.js 22.13 or later. From PowerShell:
 ~~~powershell
 Set-Location -LiteralPath 'D:\DEV MC\VBank\vbank-app'
 npm install
+npm run build
 npm start
 ~~~
+
+Use **npm run dev** for local development with Next.js Fast Refresh. Restart the dev process after editing the Node.js gateway modules.
 
 Open [Virtual Bank](http://127.0.0.1:4310/) and choose **Create a merchant account** or sign in with your own account. The first launch creates *data/vbank.sqlite* with 50 customer fixtures and 150 sandbox payment numbers. To test hosted checkout, use an order link and a sandbox payment number.
 
@@ -90,7 +93,7 @@ Each application starts with its own set of test balances. A confirmed applicati
 
 ## Public sandbox
 
-The public URL is **https://vbank.mountaincre8.com**. On the deployment host, set **VBANK_ADMIN_PASSWORD** through the service's secret configuration before first launch, then run **npm run start:public**. The public profile uses **data/vbank-public.sqlite** and binds to **127.0.0.1:4310**. Keep the database directory on persistent storage.
+The public URL is **https://vbank.mountaincre8.com**. On the deployment host, install dependencies with **npm ci**, build with **npm run build**, and start the service with **npm run start:public**. Set **VBANK_ADMIN_PASSWORD** through the service's secret configuration before the first launch. The public profile uses **data/vbank-public.sqlite** and binds to **127.0.0.1:4310**. Keep the database directory on persistent storage. The Node.js entry point serves Next.js and the gateway together and runs the SQLite background workers.
 
 Point DNS for **vbank.mountaincre8.com** at the deployment host and configure its HTTPS reverse proxy to forward requests for that hostname to **http://127.0.0.1:4310**. Use **https://vbank.mountaincre8.com/v3/api/** for the compatibility API and **https://vbank.mountaincre8.com/native/api/** for the native API. Checkout, QR codes, and integration downloads use the public origin.
 
