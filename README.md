@@ -12,7 +12,7 @@ npm install
 npm start
 ~~~
 
-Open [Virtual Bank](http://127.0.0.1:4310/) and choose **Admin** or **Merchant**. The first launch creates *data/vbank.sqlite* with ten merchants, 50 customer fixtures, and 150 sandbox payment numbers. The seed also creates sample activity for the Online Store application.
+Open [Virtual Bank](http://127.0.0.1:4310/) and sign in, or choose **Create a merchant account**. The first launch creates *data/vbank.sqlite* with ten merchants, 50 customer fixtures, and 150 sandbox payment numbers. The seed also creates sample activity for the Online Store application.
 
 | Role | Demo email |
 | --- | --- |
@@ -25,7 +25,7 @@ Open **Admin → Customers** to see all 50 profiles, including CUST001–CUST010
 
 Every sandbox user has a unique **Test email** under **mountaincreativeltd@gmail.com**, such as **mountaincreativeltd+alineuwase@gmail.com**. Admin can copy fixture aliases from **Customers** and merchant aliases from **Merchants**. Merchant team owners can view team aliases, and signed-in users can copy their own from the account menu. Admins, merchants, and teammates can sign in with either their original address or their test alias. Use a customer fixture’s alias as the billing email to associate a test order with that fixture.
 
-Open **Admin → Merchants → Add merchant** to create a merchant with a first application and a local IPN inbox. Copy the generated sign-in details from the confirmation dialog. The merchant can sign in, change their password from the account menu, and create credentials under **API credentials**. They can also add applications under **Applications** and generate credentials for each one.
+Anyone can register a merchant from the sign-in page with a business name, email, and password. Registration opens the merchant dashboard with a first application and a local IPN inbox. Use **API credentials** to generate a key and secret for that application. Administrators can also provision accounts from **Admin → Merchants**.
 
 ## Verify a payment
 
@@ -40,7 +40,7 @@ Open **Admin → Merchants → Add merchant** to create a merchant with a first 
 - Use **IPN settings** or **RegisterIPN** to create a GET or POST registration. Use **local** as the destination for the local inbox. Submit its ID, your unique reference, a callback URL, and billing email or phone with **SubmitOrderRequest**.
 - After checkout or an IPN, call **GetTransactionStatus** with **orderTrackingId**. In compatibility mode, only status codes 0, 1, 2, and 3 are returned. Read the native response for separate order and payment states. The sandbox uses HTTP validation status codes for rejected requests.
 - Add an **Idempotency-Key** header to merchant write requests. Matching retries replay the original response. Changing the request under the same key returns a conflict.
-- Use **API documentation** on the home page or open **/docs** for all 37 operations, request and response examples, the [integration guide](API.md), Postman, and the JavaScript SDK. The Merchant portal also lists the test-customer catalog. The OpenAPI contract is served at **/openapi.json**. Use **/v3/api/** for compatibility contracts and **/native/api/** for extended responses and refund behavior. Native extensions also accept the **/v3/api/** prefix.
+- Use **API documentation** on the home page or open **/docs** for the full [developer guide](API.md), a searchable reference for all 37 operations, Postman, and the JavaScript SDK. Sign in to search and copy numbers from all 50 testing customers on the documentation page. The OpenAPI contract is served at **/openapi.json**. Use **/v3/api/** for compatibility contracts and **/native/api/** for extended responses and refund behavior. Native extensions also accept the **/v3/api/** prefix.
 - Enable subscription orders with **account_number** and **subscription_details**. Pay with a test card and give consent at checkout. **Simulation rules** provides an application-specific clock for renewals, retries, and expiry.
 
 The gateway follows the public Pesapal API 3.0 reference as a sandbox implementation. Integration tests exercise the local service. [Pesapal API 3.0 reference](https://developer.pesapal.com/how-to-integrate/e-commerce/api-30-json/api-reference)
@@ -77,7 +77,7 @@ The public URL is **https://vbank.mountaincre8.com**. On the deployment host, se
 
 Point DNS for **vbank.mountaincre8.com** at the deployment host and configure its HTTPS reverse proxy to forward requests for that hostname to **http://127.0.0.1:4310**. Use **https://vbank.mountaincre8.com/v3/api/** for the compatibility API and **https://vbank.mountaincre8.com/native/api/** for the native API. Checkout, QR codes, and integration downloads use the public origin.
 
-Sign in as **admin@virtualbank.test** with the configured administrator password. Add merchant accounts from the Admin portal. The public profile disables shared demo sign-in and retains virtual payment fixtures. Use **npm start** for the local preview and demo sign-in.
+Sign in as **admin@virtualbank.test** with the configured administrator password. The public profile supports merchant self-registration and retains virtual payment fixtures. Use **npm start** for the local preview.
 
 ## Run tests
 

@@ -24,6 +24,15 @@ CREATE TABLE IF NOT EXISTS fixture_statuses (
 CREATE TABLE IF NOT EXISTS fixture_numbers (
   instrument_id TEXT PRIMARY KEY REFERENCES instruments(id), number TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS virtual_card_details (
+  instrument_id TEXT PRIMARY KEY REFERENCES instruments(id),
+  card_id TEXT NOT NULL UNIQUE,
+  cardholder TEXT NOT NULL,
+  card_type TEXT NOT NULL,
+  expiry TEXT NOT NULL,
+  cvv TEXT NOT NULL,
+  currency TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fixture_number_aliases (
   number TEXT PRIMARY KEY, instrument_id TEXT NOT NULL REFERENCES instruments(id)
 );

@@ -8,7 +8,7 @@ export const hash = value => createHash('sha256').update(value).digest('hex')
 export const iso = time => new Date(time).toISOString()
 export const DEMO_PASSWORD = 'VirtualBank!2026'
 export const methods = ['CARD', 'MTN', 'AIRTEL']
-export const currencies = { RWF: 0, KES: 2, UGX: 0, TZS: 2, USD: 2, ZAR: 2 }
+export const currencies = { RWF:0, KES:2, UGX:0, TZS:2, USD:2, ZAR:2, EUR:2, GBP:2 }
 export const fixtureStatuses = {
   INITIATED:'Transaction has been created.',
   PENDING:'Waiting for confirmation or customer action.',
@@ -69,6 +69,16 @@ const firstNames = ['Aline','Jean','Marie','Eric','Chantal','Patrick','Diane','E
   'Rose','Gabriel','Lea','Alex','Clarisse','Yves','Judith','Chris','Anna','Joseph',
   'Amina','Elie','Sonia','Felix','Belinda','Oscar','Naomi','Theo','Joy','Simon']
 const lastNames = ['Uwase','Mugisha','Mukamana','Niyonzima','Iradukunda','Bizimana','Mutesi','Habimana','Keza','Nsengimana']
+const recommendedCardholders = [
+  'Maya Niyera','Yusuf Mugisha','Mariam Mukamana','Emmanuel Niyonzima','Esther Iradukunda',
+  'Ibrahim Bizimana','Amina Mutesi','Daniel Habimana','Fatima Keza','Samuel Nsengimana'
+]
+const previousCardholderFirstNames = ['Maya','Julian','Tessa','Niko','Amara','Theo','Lina','Jules','Nia','Ari']
+const previousCardholderLastNames = ['Niyera','Marivo','Solari','Taviri','Elvano']
+
+function seededCustomerName(index) {
+  return firstNames[index] + ' ' + lastNames[Math.floor(index / 5)]
+}
 
 export function passwordHash(password, salt = randomBytes(16).toString('hex')) {
   return salt + ':' + scryptSync(password, salt, 32).toString('hex')
@@ -86,6 +96,7 @@ export function verifyPassword(password, stored) {
 function fixtureNumber(instrument) {
   const suffix = instrument.customer_id.slice(4)
   if (instrument.method !== 'CARD') return (instrument.method === 'MTN' ? '0780000' : '0730000') + suffix
+  if (suffix === '001') return '4242424242424242'
 
   const prefix = instrument.label === 'Visa' ? '411111' : '555555'
   const body = prefix + suffix.padStart(9,'0')
@@ -155,7 +166,7 @@ export function openDatabase(path) {
       const number = String(index + 1).padStart(3, '0')
       const customer = 'CUS-' + number
       const email = 'customer' + number + '@virtualbank.test'
-      const name = firstNames[index] + ' ' + lastNames[Math.floor(index / 5)]
+      const name = seededCustomerName(index)
       run('INSERT INTO users VALUES (?,?,?,?,?,1)', customer, 'customer', email, name, password)
       run('INSERT INTO customers VALUES (?,?,?,?)', customer, scenario, outcomes[index + 1] ?? 'COMPLETED', 'VB-ACC-' + number)
       methods.forEach(method => {
@@ -178,6 +189,17 @@ export function openDatabase(path) {
     })
     const instruments = all('SELECT i.id,i.customer_id,i.method,i.label,n.number FROM instruments i LEFT JOIN fixture_numbers n ON n.instrument_id=i.id')
     for (const instrument of instruments) {
+      if (instrument.method === 'CARD') {
+        const suffix = instrument.customer_id.slice(4)
+        const index = Number(suffix) - 1
+        const cardholder = recommendedCardholders[index] ?? seededCustomerName(index)
+        const previousCardholder = previousCardholderFirstNames[index % previousCardholderFirstNames.length] + ' ' +
+          previousCardholderLastNames[Math.floor(index / previousCardholderFirstNames.length) % previousCardholderLastNames.length]
+        run('INSERT INTO virtual_card_details VALUES (?,?,?,?,?,?,?) ON CONFLICT(instrument_id) DO UPDATE' +
+          ' SET cardholder=excluded.cardholder WHERE cardholder<>excluded.cardholder AND cardholder IN (?,?)',
+          instrument.id,'CARD' + suffix,cardholder,'Virtual debit card','12/30',String(123 + index),'RWF',
+          'Test Customer ' + String(index + 1).padStart(2,'0'),previousCardholder)
+      }
       const number = fixtureNumber(instrument)
       if (instrument.number === number) continue
       if (instrument.number) run('INSERT OR IGNORE INTO fixture_number_aliases VALUES (?,?)',instrument.number,instrument.id)

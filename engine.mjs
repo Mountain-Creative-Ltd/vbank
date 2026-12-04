@@ -28,8 +28,9 @@ export function field(value, label, max = 100) {
 }
 
 export function currencyOf(value) {
-  ensure(typeof value === 'string' && Object.hasOwn(currencies, value), 'Unsupported currency.')
-  return value
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  ensure(Object.hasOwn(currencies,code), 'Unsupported currency.')
+  return code
 }
 
 export function units(value, currency) {
@@ -41,13 +42,40 @@ export function units(value, currency) {
   return amount
 }
 
+const currencySymbols = { '$':'USD','€':'EUR','£':'GBP' }
+const billingCurrencies = {
+  US:'USD',GB:'GBP',RW:'RWF',KE:'KES',UG:'UGX',TZ:'TZS',ZA:'ZAR',
+  AT:'EUR',BE:'EUR',BG:'EUR',CY:'EUR',DE:'EUR',EE:'EUR',ES:'EUR',FI:'EUR',FR:'EUR',GR:'EUR',HR:'EUR',
+  IE:'EUR',IT:'EUR',LT:'EUR',LU:'EUR',LV:'EUR',MT:'EUR',NL:'EUR',PT:'EUR',SI:'EUR',SK:'EUR'
+}
+
+function paymentAmount(input, billingCountry) {
+  const raw = typeof input.amount === 'string' ? input.amount.trim() : input.amount
+  const notation = typeof raw === 'string' && /^(?:([a-z]{3}|[$€£])\s*)?(\d{1,9}(?:\.\d{1,2})?)(?:\s*([a-z]{3}|[$€£]))?$/i.exec(raw)
+  ensure(!notation || !notation[1] || !notation[3], 'Use one currency marker in the amount.')
+  const marker = notation && (notation[1] || notation[3])
+  const markedCurrency = marker && currencyOf(currencySymbols[marker] || marker)
+  const requested = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : input.currency
+  let currency = requested == null || requested === '' || requested === 'AUTO' ? null : currencyOf(requested)
+  ensure(!currency || !markedCurrency || currency === markedCurrency, 'Amount currency does not match the currency field.')
+  currency ||= markedCurrency
+  const country = billingCountry || input.country_code
+  if (!currency && country) {
+    const code = typeof country === 'string' ? country.trim().toUpperCase() : ''
+    ensure(Object.hasOwn(billingCurrencies,code), 'Currency could not be detected from the country. Specify the currency.')
+    currency = billingCurrencies[code]
+  }
+  currency ||= 'RWF'
+  return { currency, amount:units(notation ? notation[2] : raw,currency) }
+}
+
 export const major = (amount, currency) => amount / 10 ** currencies[currency]
 const prorate = (amount, numerator, denominator) => Number(BigInt(amount) * BigInt(numerator) / BigInt(denominator))
 export const nowFor = app => Date.now() + app.clock_offset
 const signs = { CARD: 'card', MTN: 'mtn', AIRTEL: 'airtel' }
 export const openingBalance = (currency, instrument) => {
   if (instrument.endsWith('-004')) return 0
-  const base = { RWF: 250000, KES: 25000, UGX: 750000, TZS: 450000, USD: 1200, ZAR: 12000 }
+  const base = { RWF:250000, KES:25000, UGX:750000, TZS:450000, USD:1200, ZAR:12000, EUR:1200, GBP:1000 }
   return base[currency] * 10 ** currencies[currency]
 }
 
@@ -132,9 +160,6 @@ export function engine(store, config) {
     const reference = field(input.id, 'Merchant reference', 50)
     ensure(/^[a-zA-Z0-9_.:-]+$/.test(reference), 'The merchant reference contains unsupported characters.')
     ensure(!get('SELECT id FROM orders WHERE app_id=? AND reference=?', app.id, reference), 'This merchant reference is already in use.', 409, 'duplicate_reference')
-    const currency = currencyOf(input.currency)
-    const amount = units(input.amount, currency)
-    ensure(amount <= app.payment_limit, 'The amount exceeds the sandbox payment limit.')
     const description = field(input.description, 'Description')
     const external = source === 'API'
     const callback = input.callback_url || app.callback_url || null
@@ -147,6 +172,8 @@ export function engine(store, config) {
     ensure(billing && typeof billing === 'object' && !Array.isArray(billing), 'Billing address must be an object.')
     const billingKeys = ['email_address','phone_number','country_code','first_name','middle_name','last_name','line_1','line_2','city','state','postal_code','zip_code']
     const billingAddress = Object.fromEntries(billingKeys.filter(key => billing[key] !== undefined).map(key => [key, field(String(billing[key]), key, 160)]))
+    const { currency,amount } = paymentAmount(input,billingAddress.country_code)
+    ensure(amount <= app.payment_limit, 'The amount exceeds the sandbox payment limit.')
     ensure(!external || billingAddress.email_address || billingAddress.phone_number, 'A billing email or phone number is required.')
     const billingUser = billingAddress.email_address && store.findUserByEmail(billingAddress.email_address.toLowerCase())
     const customerHint = input.customer_id || (billingUser?.role === 'customer' ? billingUser.id : null)
@@ -185,7 +212,7 @@ export function engine(store, config) {
   function listOrders({ appId, customerId, limit = 200 } = {}) {
     return all('SELECT ' + orderColumns + ',a.name app_name,m.name merchant_name ' + orderJoins +
       ' JOIN apps a ON a.id=o.app_id JOIN merchants m ON m.id=a.merchant_id' +
-      ' WHERE (? IS NULL OR o.app_id=?) AND (? IS NULL OR i.customer_id=? OR o.customer_hint=?) ORDER BY o.created_at DESC LIMIT ?',
+      ' WHERE (? IS NULL OR o.app_id=?) AND (? IS NULL OR i.customer_id=? OR o.customer_hint=?) ORDER BY o.created_at DESC,o.rowid DESC LIMIT ?',
       appId ?? null, appId ?? null, customerId ?? null, customerId ?? null, customerId ?? null, limit)
   }
 
@@ -426,8 +453,7 @@ export function engine(store, config) {
 
   function createLink(app, input, kind) {
     const linkId = randomUUID()
-    const currency = currencyOf(input.currency)
-    const amount = units(input.amount, currency)
+    const { currency,amount } = paymentAmount(input)
     ensure(amount <= app.payment_limit, 'The amount exceeds the sandbox payment limit.')
     run('INSERT INTO links VALUES (?,?,?,?,?,1,?,?)', linkId, app.id, field(input.title || input.description, 'Title'), amount, currency, kind, iso(nowFor(app)))
     audit(app, app.id, 'LINK_CREATED', linkId)
@@ -446,7 +472,8 @@ export function engine(store, config) {
     const invoiceId = randomUUID()
     const due = input.due_date ? iso(Date.parse(dateInput(input.due_date, 'Due date')) + day - 1) : null
     ensure(!due || Date.parse(due) > nowFor(app), 'Invoice due date must be in the future.')
-    const payment = submit(app, { ...input, id: input.id || 'INV-' + randomUUID(), billing_address: { email_address: recipient } }, 'INVOICE')
+    const payment = submit(app, { ...input, id:input.id || 'INV-' + randomUUID(),
+      billing_address:{ ...input.billing_address,email_address:recipient } }, 'INVOICE')
     const expiry = due ?? iso(nowFor(app) + 30 * day)
     run('UPDATE orders SET expires_at=? WHERE id=?', expiry, payment.id)
     run('INSERT INTO invoices VALUES (?,?,?,?,?)', invoiceId, app.id, payment.id, recipient, due)
@@ -561,6 +588,10 @@ export function engine(store, config) {
     return { ...customer, profile, purpose, description:fixtureStatuses[customer.state] }
   })
   const testCustomers = () => customers().map(({name,bank_account,test_email,...fixture}) => fixture)
+  const testCards = () => all("SELECT d.card_id id,'CUST'||substr(i.customer_id,5) customer_id," +
+    ' d.cardholder,d.card_type,i.label network,n.number card_number,d.expiry,d.cvv,d.currency' +
+    ' FROM virtual_card_details d JOIN instruments i ON i.id=d.instrument_id JOIN fixture_numbers n ON n.instrument_id=i.id' +
+    ' ORDER BY d.card_id')
   function reconciliation(app) {
     return all('SELECT j.id,j.currency,j.kind,j.reference,j.created_at, SUM(l.amount) AS difference,' +
       ' SUM(CASE WHEN l.amount>0 THEN l.amount ELSE 0 END) AS credits, -SUM(CASE WHEN l.amount<0 THEN l.amount ELSE 0 END) AS debits' +
@@ -570,7 +601,7 @@ export function engine(store, config) {
 
   return { audit, loadApp, journal, balance, normalizeUrl, ipn, defaultIpn, registerIpn, submit, order, listOrders,
     queue, expire, pay, resolve, cancel, refundRequest, refundStatus, decideRefund, dispute, reverse, createLink, redeemLink,
-    createInvoice, settle, subscriptions, changeSubscription, tick, reset, customers, testCustomers, reconciliation }
+    createInvoice, settle, subscriptions, changeSubscription, tick, reset, customers, testCustomers, testCards, reconciliation }
 }
 
 export function extendedState(order) {
@@ -579,7 +610,7 @@ export function extendedState(order) {
 
 export function orderResult(order, origin) {
   return { order_tracking_id: order.id, merchant_reference: order.reference,
-    redirect_url: origin + '/checkout/' + order.id, error: null, status: '200' }
+    redirect_url: origin + '/checkout/' + order.id, currency:order.currency, amount:major(order.amount,order.currency), error: null, status: '200' }
 }
 
 export function callbackUrl(order) {

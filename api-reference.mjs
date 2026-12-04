@@ -6,6 +6,11 @@ const str = (example, description) => ({ type:'string', example, ...(description
 const amount = { oneOf:[{type:'number',exclusiveMinimum:0},{type:'string',pattern:'^\\d+(\\.\\d{1,2})?$'}], example:10000,
   description:'Positive amount in major currency units. Use whole units for RWF and UGX.' }
 const opt = schema => ({ ...schema, optional:true })
+const paymentCurrency = opt({ ...currency,enum:[...Object.keys(currencies),'AUTO'],
+  description:'Explicit ISO code, or AUTO to detect from the amount or billing country. Defaults to RWF without a currency hint.' })
+const detectAmount = { oneOf:[{type:'number',exclusiveMinimum:0},{type:'string',maxLength:40}],example:'EUR 25.50',
+  description:'A positive amount in major units. Optional ISO prefix or suffix, or use $, €, or £. RWF and UGX require whole units.' }
+const countryCode = opt(str('FR','Two-letter billing country. Used when the currency field and amount contain no currency.'))
 const tracking = str('024528d8-ac4f-4228-9ad7-a50b7c38ef7e','Order tracking ID from order submission.')
 const reference = { ...str('ORDER-10001'),maxLength:50,pattern:'^[a-zA-Z0-9_.:-]+$' }
 const confirmation = str('VB-MTN-F8518ACD-F915-4471')
@@ -14,8 +19,8 @@ const identifier = str('466dc063-6c0a-44ae-8f69-d9e44d0cd42e')
 const outcome = (choices, example) => ({ type:'string',enum:choices,example })
 const envelope = fields => ({ ...fields,error:null,status:'200' })
 const list = (key, example) => envelope({ [key]:[example] })
-const orderResult = origin => envelope({ order_tracking_id:tracking.example,merchant_reference:reference.example,
-  redirect_url:origin + '/checkout/' + tracking.example })
+const orderResult = (origin,code = 'RWF',value = 10000) => envelope({ order_tracking_id:tracking.example,merchant_reference:reference.example,
+  redirect_url:origin + '/checkout/' + tracking.example,currency:code,amount:value })
 const statusResult = envelope({ payment_method:'MTN',amount:10000,created_date:timestamp,confirmation_code:confirmation.example,
   payment_status_description:'Completed',description:'Test order',message:'Request processed successfully',
   payment_account:'Sandbox MTN',call_back_url:'https://merchant.example.test/return?OrderTrackingId=' + tracking.example + '&OrderMerchantReference=ORDER-10001&OrderNotificationType=CALLBACKURL',
@@ -23,10 +28,10 @@ const statusResult = envelope({ payment_method:'MTN',amount:10000,created_date:t
 const nativeTransaction = { ...statusResult,id:tracking.example,order_tracking_id:tracking.example,order_status:'COMPLETED',
   payment_state:'COMPLETED',state:'COMPLETED',source:'API',customer:'',branch:null,fee:150,app_id:'APP-001' }
 const ipn = envelope({ url:'local',ipn_id:'inbox-001',ipn_notification_type_description:'POST',ipn_notification_type:1,ipn_status:1,ipn_status_description:'Active' })
-const link = origin => ({ id:identifier.example,app_id:'APP-001',title:'Test payment',amount:10000,
-  currency:'RWF',active:1,kind:'LINK',created_at:timestamp,url:origin + '/pay/' + identifier.example })
+const link = origin => ({ id:identifier.example,app_id:'APP-001',title:'Test payment',amount:25.50,
+  currency:'EUR',active:1,kind:'LINK',created_at:timestamp,url:origin + '/pay/' + identifier.example })
 const invoice = origin => ({ id:identifier.example,app_id:'APP-001',order_id:tracking.example,recipient:'customer002@virtualbank.test',
-  due_at:null,...orderResult(origin),state:'INITIATED' })
+  due_at:null,...orderResult(origin,'EUR',25.50),state:'INITIATED' })
 const settlement = { id:identifier.example,app_id:'APP-001',amount:500,currency:'RWF',state:'COMPLETED',created_at:timestamp }
 const subscription = { id:identifier.example,order_id:tracking.example,account_number:'SUB-CUS-002',frequency:'MONTHLY',
   start_at:timestamp,end_at:'2027-12-31T23:59:59.999Z',next_at:'2027-01-04T12:00:00.000Z',state:'ACTIVE',
@@ -34,7 +39,7 @@ const subscription = { id:identifier.example,order_id:tracking.example,account_n
   reference:reference.example,app_id:'APP-001',amount:10000,currency:'RWF' }
 const buyerEmail = 'buyer@example.test'
 const fixtureExample = { id:'CUST001',state:'SUCCESS',
-  virtual_card_number:'4111110000000014',mtn_number:'0780000001',airtel_number:'0730000001',
+  virtual_card_number:'4242424242424242',mtn_number:'0780000001',airtel_number:'0730000001',
   card_network:'Visa',profile:'Active customer',purpose:'Successful card payments',description:'Payment completed successfully.' }
 const billing = { type:'object',description:'Supply at least one contact field.',anyOf:[{required:['email_address']},{required:['phone_number']}],
   properties:{email_address:{type:'string',format:'email'},phone_number:{type:'string'},first_name:{type:'string'},last_name:{type:'string'},
@@ -46,7 +51,7 @@ const date = str('2026-12-05','ISO YYYY-MM-DD or DD-MM-YYYY.')
 const subscriptionDetails = { type:'object',required:['start_date','end_date','frequency'],properties:{
   start_date:date,end_date:date,frequency:outcome([...frequency,'QUARTERLY'],'MONTHLY')
 },example:{start_date:'2026-12-05',end_date:'2027-12-31',frequency:'MONTHLY'} }
-const paymentInput = { title:str('Test payment'),amount,currency }
+const paymentInput = { title:str('Test payment'),amount:detectAmount,currency:paymentCurrency,country_code:countryCode }
 const subscriptionResponse = envelope({ subscription })
 const refund = { id:identifier.example,order_id:tracking.example,amount:10000,state:'REFUND_PENDING',mode:'native',
   username:'Sandbox operator',remarks:'Test refund',created_at:timestamp,updated_at:timestamp,reference:reference.example,currency:'RWF' }
@@ -58,12 +63,12 @@ const entries = {
   'URLSetup/RegisterIPN':['Register or retrieve a notification destination for the application. Use local for the sandbox inbox or an allowlisted HTTPS URL.',
     { url:str('local'),ipn_notification_type:outcome(['GET','POST'],'POST') },ipn],
   'URLSetup/GetIpnList':['List the application’s IPN registrations, including inactive destinations.',{},[ipn]],
-  'Transactions/SubmitOrderRequest':['Create an unpaid order and return its hosted checkout URL. Provide a callback URL here or configure a default for the application. Recurring orders require consent and a test card. QUARTERLY is native-only.',
-    { id:reference,currency,amount,description:{...str('Test order'),maxLength:100},
+  'Transactions/SubmitOrderRequest':['Create an unpaid order and return its hosted checkout URL, amount, and detected currency. Provide a callback URL or configure an application default. Recurring orders require consent and a test card. QUARTERLY is native-only.',
+    { id:reference,currency:paymentCurrency,amount:detectAmount,country_code:countryCode,description:{...str('Test order'),maxLength:100},
       callback_url:{...opt(str('https://merchant.example.test/return')),format:'uri'},notification_id:str('inbox-001'),
       billing_address:billing,cancellation_url:opt(str('https://merchant.example.test/cancel')),
       redirect_mode:opt(outcome(['TOP_WINDOW','PARENT_WINDOW'],'TOP_WINDOW')),branch:opt(str('Online Store')),
-      account_number:opt(str('SUB-CUS-002')),subscription_details:opt(subscriptionDetails) },orderResult],
+      account_number:opt(str('SUB-CUS-002')),subscription_details:opt(subscriptionDetails) },origin => orderResult(origin,'EUR',25.50)],
   'Transactions/GetTransactionStatus':['Read the latest status using the order tracking ID. Always verify this after a checkout callback or IPN.',
     { orderTrackingId:tracking },statusResult,nativeTransaction],
   'Transactions/RefundRequest':['Queue a refund for approval in the merchant portal. Compatibility mode accepts one refund request per payment, full only for mobile channels.',
@@ -84,7 +89,7 @@ const entries = {
   'PaymentLinks/GetList':['List the application’s links, including generated QR links.',{},origin => list('links',link(origin))],
   'PaymentLinks/Deactivate':['Stop an active link from creating new checkouts.',{link_id:identifier},envelope({link_id:identifier.example,state:'INACTIVE'})],
   'Invoices/Create':['Create an invoice with a hosted checkout. If provided, the due date must be in the future.',
-    {description:str('School fees'),recipient:str(buyerEmail),amount,currency,due_date:opt(date),id:opt(reference)},invoice],
+    {description:str('School fees'),recipient:str(buyerEmail),amount:detectAmount,currency:paymentCurrency,country_code:countryCode,due_date:opt(date),id:opt(reference)},invoice],
   'Invoices/GetStatus':['Return the invoice and its current order state.',{invoice_id:identifier},invoice],
   'QRCode/Generate':['Create a payment link and return a URL for its scannable SVG QR code.',paymentInput,
     origin => envelope({...link(origin),kind:'QR',qr_url:origin + '/qr/' + identifier.example + '.svg'})],

@@ -2,8 +2,6 @@ const root = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 const toast = document.querySelector('#toast')
 const state = { user: null, section: 'dashboard', app: '', data: null, period: 7, search: '', status: '', mobile: false }
-const demoPassword = 'VirtualBank!2026'
-let demoSignIn = false
 const roleName = { admin: 'Admin', merchant: 'Merchant', customer: 'Customer' }
 const nav = {
   merchant: [
@@ -44,12 +42,25 @@ function playground(data) {
     '<section class="panel">' + panelHead('Response','HTTP status and JSON body') + '<div class="panel-body"><pre id="play-response" class="code-block">Send a request to see its response here.</pre></div></section></div>'
 }
 function docs(data) {
-  const script = "import { VirtualBankClient } from './sdk.mjs'\n\n" +
-    "const bank = new VirtualBankClient({\n  baseUrl: '" + data.baseUrl + "',\n  consumerKey: process.env.VBANK_CONSUMER_KEY,\n  consumerSecret: process.env.VBANK_CONSUMER_SECRET\n})\n\n" +
-    "const ipn = await bank.request('URLSetup/RegisterIPN', {\n  method: 'POST',\n  body: { url: 'local', ipn_notification_type: 'POST' }\n})\n\n" +
-    "const order = await bank.submitOrder({\n  id: crypto.randomUUID(), currency: 'RWF', amount: 10000,\n  description: 'Test order',\n  callback_url: '" + data.baseUrl + "/',\n  notification_id: ipn.ipn_id,\n  billing_address: { email_address: 'buyer@example.test' }\n})\n\nconsole.log(order.redirect_url)\n" +
-    "// Verify after a checkout callback or IPN.\nconsole.log(await bank.getTransactionStatus(order.order_tracking_id))"
   const groups = Map.groupBy(data.routes, route => route.group)
+  const fixtureColumns = [['id','Customer ID'],['cardholder','Cardholder'],['profile','Profile'],['purpose','Testing purpose'],['state','Default status'],
+    ['card_network','Card network'],['virtual_card_number','Card number'],['card_currency','Card currency'],
+    ['mtn_number','MTN number'],['airtel_number','Airtel number']]
+  const cardsByCustomer = new Map((data.testCards ?? []).map(card => [card.customer_id,card]))
+  const fixtureRows = data.testCustomers?.map(customer => {
+    const card = cardsByCustomer.get(customer.id)
+    return { ...customer,cardholder:card?.cardholder,card_currency:card?.currency }
+  })
+  const paymentCurrencies = (data.currencies ?? []).join(', ')
+  const jump = (id,title) => '<button type="button" class="btn small" data-doc-jump="' + escapeHtml(id) + '">' + escapeHtml(title) + '</button>'
+  const describeField = (name,field,required) => {
+    const types = field.type ?? field.oneOf?.map(item => item.type).join(' or ')
+    const children = Object.entries(field.properties ?? {}).map(([child,schema]) => describeField(child,schema,field.required?.includes(child))).join('')
+    return '<li><code>' + escapeHtml(name) + '</code> · ' + (required ? 'Required' : 'Optional') +
+      (types ? ' · ' + escapeHtml(Array.isArray(types) ? types.join(' or ') : types) : '') +
+      (field.enum ? ' · ' + escapeHtml(field.enum.join(', ')) : '') +
+      (field.description ? ' · ' + escapeHtml(field.description) : '') + (children ? '<ul>' + children + '</ul>' : '') + '</li>'
+  }
   const endpoint = route => {
     const fields = Object.entries(route.fields)
     const example = Object.fromEntries(fields.filter(([name,field]) => !field.optional || name === 'callback_url')
@@ -59,11 +70,9 @@ function docs(data) {
     const request = route.method + ' ' + route.primaryPath + (route.method === 'GET' && query ? '?' + query : '') +
       (route.scope === 'admin' ? '\nCookie: vbank_session=<admin session>' : route.scope ? '\nAuthorization: Bearer <token>' : '') +
       (route.method === 'POST' ? '\nContent-Type: application/json\n\n' + JSON.stringify(example,null,2) : '')
-    const parameters = fields.map(([name,field]) => '<li><code>' + escapeHtml(name) + '</code> · ' +
-      escapeHtml(field.optional ? 'Optional' : 'Required') +
-      (field.enum ? ' · ' + escapeHtml(field.enum.join(', ')) : '') +
-      (field.description ? ' · ' + escapeHtml(field.description) : '') + '</li>').join('')
-    return '<details class="api-endpoint"><summary><span class="status info">' + route.method + '</span><code>' +
+    const parameters = fields.map(([name,field]) => describeField(name,field,!field.optional)).join('')
+    return '<details class="api-endpoint" data-doc-endpoint="' + escapeHtml(route.method + ' ' + route.primaryPath + ' ' + route.description) +
+      '"><summary><span class="status info">' + route.method + '</span><code>' +
       escapeHtml(route.primaryPath) + '</code></summary><div class="api-endpoint-body stack"><p>' + escapeHtml(route.description) + '</p>' +
       '<p class="form-note">' + (route.scope ? 'Permission · ' + escapeHtml(route.scope) : 'No bearer token required') + '</p>' +
       (parameters ? '<ul class="form-note">' + parameters + '</ul>' : '') +
@@ -77,13 +86,37 @@ function docs(data) {
     anchor('Postman collection','/downloads/postman','download') +
     '<a class="btn" href="/downloads/sdk" download="sdk.mjs">' + icon('download') + ' JavaScript SDK</a>' +
     '<a class="btn" href="/downloads/api-guide" download="Virtual Bank API.md">' + icon('download') + ' Integration guide</a>') +
-    '<div class="stack"><section class="panel">' + panelHead('Quick start','Base URL ' + data.baseUrl + '/v3 · Native API ' + data.baseUrl + '/native') +
-    '<div class="panel-body"><pre class="code-block">' + escapeHtml(script) + '</pre></div></section>' +
-    (data.testCustomers ? '<section class="panel table-panel">' + panelHead('Test customers','Use these sandbox numbers in hosted checkout or Sandbox/Simulate. Click a number to copy it.') +
-    table(data.testCustomers, [['id','Fixture'],['profile','Profile'],['purpose','Testing purpose'],['state','Default status'],
-      ['card_network','Card network'],['virtual_card_number','Card number'],['mtn_number','MTN number'],['airtel_number','Airtel number']],false) +
-    '</section>' : '') + '<section class="panel table-panel">' +
-    panelHead('API reference','Browse ' + data.routes.length + ' operations. Expand an endpoint to see its request and response.') +
+    '<div class="stack"><nav class="actions docs-jump" aria-label="Documentation sections">' +
+    jump('test-customers','Test customers') + (data.testCards ? jump('docs-test-cards','All test cards') : '') +
+    jump('endpoint-reference','API reference') +
+    data.guide.sections.map(section => jump(section.id,section.title)).join('') + '</nav>' +
+    '<section id="test-customers" class="panel table-panel">' +
+    panelHead('Test customers',data.testCustomers ? 'Use sandbox numbers in hosted checkout or Sandbox/Simulate. Click a number to copy it.' :
+      'Sign in to browse all test customers and download their virtual card and mobile money details in Excel.') +
+    (paymentCurrencies ? '<div class="table-toolbar"><p class="form-note"><strong>Supported payment currencies</strong> · ' +
+      escapeHtml(paymentCurrencies) + '</p></div>' : '') +
+    (fixtureRows ? '<div class="table-toolbar"><label class="search">' + icon('search') +
+      '<input type="search" id="docs-fixture-filter" aria-label="Search test customers" placeholder="Search test customers"></label>' +
+      '<span class="form-note" data-fixture-count aria-live="polite">' + fixtureRows.length + ' fixtures</span>' +
+      '<a class="btn" href="/portal/download/test-customers.xlsx" download="vbank-test-customers.xlsx">' +
+      icon('download') + ' Download Excel</a></div>' +
+      '<div id="docs-fixtures">' + table(fixtureRows,fixtureColumns,false) + '</div>' :
+      (data.sampleFixture ? table([data.sampleFixture],fixtureColumns,false) : '') +
+      '<div class="panel-body">' + anchor('Sign in to see test customers','/?next=docs#login','log-in','primary') + '</div>') +
+    '</section>' + (data.testCards ? '<section id="docs-test-cards" class="panel table-panel">' +
+      panelHead('All test cards','Sandbox-only cardholder names, card numbers, expiry dates, and test CVVs.') +
+      '<details class="api-endpoint docs-card-list"><summary>View ' + data.testCards.length + ' test cards</summary>' +
+      table(data.testCards,[['id','Card ID'],['customer_id','Customer ID'],['cardholder','Cardholder'],
+        ['card_type','Card type'],['network','Network'],['card_number','Test card number'],['expiry','Expiry'],
+        ['cvv','CVV (test only)'],['currency','Card currency']],false) + '</details></section>' : '') +
+    '<article class="panel developer-guide">' +
+    panelHead('Developer guide','Compatibility API ' + data.baseUrl + '/v3/api · Native API ' + data.baseUrl + '/native/api') +
+    '<div class="panel-body guide-content">' + data.guide.html + '</div></article>' +
+    '<section id="endpoint-reference" class="panel table-panel">' +
+    panelHead('API reference','Expand an endpoint to see authentication, parameters, and example requests and responses.') +
+    '<div class="table-toolbar"><label class="search">' + icon('search') +
+    '<input type="search" id="docs-api-filter" aria-label="Search endpoints" placeholder="Search endpoints"></label>' +
+    '<span class="form-note" data-endpoint-count aria-live="polite">' + data.routes.length + ' endpoints</span></div>' +
     [...groups].map(([group,routes]) => '<section class="api-group"><h3>' + escapeHtml(group.replace(/([a-z])([A-Z])/g,'$1 $2')) +
       '</h3>' + routes.map(endpoint).join('') + '</section>').join('') + '</section></div>'
 }
@@ -140,6 +173,13 @@ function render() {
     case 'docs': content = docs(data); break
     case 'simulation': content = simulation(data); break
     case 'settings': content = settings(data); break
+    case 'cards': {
+      const first = data.rows?.[0]
+      const preview = first ? '<section class="panel surface-gap">' + panelHead('Card details',first.id + ' · ' + first.customer_id) +
+        '<div class="panel-body">' + virtualCardDetails(first) + '</div></section>' : ''
+      content = tableView(section,data.rows || [],'',preview)
+      break
+    }
     case 'methods':
       content = heading('Payment methods',info.methods[2]) + formPanel('Checkout channels','Choose which instruments customers may use.',
         toggleSet('Enabled methods',['CARD','MTN','AIRTEL'],(data.app?.methods ?? '').split(',')),'methods','Save payment methods')
@@ -210,9 +250,37 @@ function resultDialog(title, values) {
 }
 
 let detailRow
+function formattedCardNumber(value) {
+  return String(value ?? '').match(/.{1,4}/g)?.join(' ') ?? ''
+}
+
+function virtualCardDetails(card) {
+  const number = formattedCardNumber(card.card_number)
+  const attributes = [
+    ['Customer ID',card.customer_id],['Card ID',card.id],['Cardholder',card.cardholder],
+    ['Card type',card.card_type],['Card network',card.network],['Card number',number],
+    ['Expiry date',card.expiry],['CVV (test only)',card.cvv],['Currency',card.currency]
+  ]
+  return '<div class="virtual-card-layout"><div class="virtual-card" aria-hidden="true">' +
+    '<div class="virtual-card-top"><span class="card-brand">' + brandMark(true) + ' VBank</span>' + icon('wifi') + '</div>' +
+    '<div class="virtual-card-chiprow"><span class="virtual-card-chip"></span><span>TEST CARD</span></div>' +
+    '<div class="virtual-card-number">' + escapeHtml(number) + '</div>' +
+    '<div class="virtual-card-bottom"><div><span>CARDHOLDER</span><strong>' + escapeHtml(card.cardholder) +
+    '</strong></div><div><span>EXPIRY</span><strong>' + escapeHtml(card.expiry) +
+    '</strong></div><b>' + escapeHtml(card.network) + '</b></div></div>' +
+    '<div class="stack"><dl class="virtual-card-facts">' + attributes.map(([label,value]) =>
+      '<div><dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value) + '</dd></div>').join('') +
+    '</dl><div class="actions"><button type="button" class="btn small" data-copy="' + escapeHtml(card.card_number) + '">' +
+    icon('copy') + ' Copy test card number</button></div></div></div>'
+}
+
 function showDetail(row) {
   detailRow = row
   const section = state.section === 'dashboard' ? 'transactions' : state.section
+  if (section === 'cards') {
+    openDialog(row.id + ' · ' + row.network,virtualCardDetails(row),'Virtual debit card')
+    return
+  }
   const columns = schema[section] || []
   const fields = [...new Set([...columns.map(([key]) => key),...[
     'description','confirmation_code','order_tracking_id','order_status','payment_state','merchant','application','reason','next_at',
@@ -290,7 +358,7 @@ function modalAction(action) {
     pick('mode','Refund rules',[['compat','Pesapal-style'],['native','Extended sandbox']],'compat') +
     field('remarks','Reason'),'Request refund',app)
   if (action === 'new-settlement') return form('Request settlement','A virtual settlement reduces the selected application’s available balance.','settlements',
-    amountFields(),'Request settlement')
+    amountFields(false),'Request settlement')
   if (action === 'new-app') return form('New application','Generate API credentials after creating this application.','applications',
     hidden('action','create') + field('name','Application name') + (state.user.role === 'admin' ? field('merchant_id','Merchant ID','MER-001') : ''),'Create application')
   if (action === 'new-ipn') return form('Register IPN destination','Enter local for the sandbox inbox or an approved HTTPS URL.','ipn-settings',
@@ -369,7 +437,7 @@ const info = {
   settings: ['Settings','settings','Configure the checkout display and default return URL.'],
   merchants: ['Merchants','store','Create sandbox merchant accounts and review their access.'],
   bank: ['Bank accounts','landmark','View virtual bank accounts.'],
-  cards: ['Virtual cards','credit-card','View test Visa and Mastercard instruments.'],
+  cards: ['Virtual cards','credit-card','View full test card details, including expiry, test CVV, and account currency.'],
   mtn: ['MTN MoMo','smartphone','View MTN sandbox wallets.'],
   airtel: ['Airtel Money','smartphone','View Airtel sandbox wallets.'],
   reversals: ['Reversals','undo-2','Review completed payment reversals.'],
@@ -408,7 +476,14 @@ const btn = (text, name, cls = '', event = '') => '<button type="button" class="
 const anchor = (text, href, name, cls = '') => '<a class="btn ' + cls + '" href="' + escapeHtml(href) + '">' + (name ? icon(name) : '') + escapeHtml(text) + '</a>'
 const option = (value, label = value, current = null) => '<option value="' + escapeHtml(value) + '"' + (value === current ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
 const envTag = '<span class="env-tag"><span></span> Sandbox</span>'
-const brand = '<a class="brand" href="/"><img src="/assets/favicon.svg" alt=""><span>Virtual Bank</span></a>'
+const brandMark = (dark = false) => '<span class="brand-mark"><img src="/assets/vbank-logo' + (dark ? '-dark' : '') + '.png" alt=""></span>'
+const brand = (dark = false) => '<a class="brand" href="/">' + brandMark(dark) + '<span>VBank</span></a>'
+const githubUrl = 'https://github.com/Mountain-Creative-Ltd'
+function siteFooter(includeDocs = false) {
+  return '<footer class="site-footer"><div class="site-footer-inner"><span>Powered by <strong><a href="https://mountaincre8.com/" target="_blank" rel="noopener noreferrer">Mountain Creative</a></strong></span>' +
+    '<div class="actions">' + (includeDocs ? '<a href="/docs">' + icon('book-open') + ' API documentation</a>' : '') +
+    '<a href="' + githubUrl + '" target="_blank" rel="noopener noreferrer">' + icon('github') + ' Follow us on GitHub</a></div></div></footer>'
+}
 const methods = { CARD:'Card', MTN:'MTN MoMo', AIRTEL:'Airtel Money', BANK:'Bank account' }
 const allowed = () => state.user?.permission !== 'viewer'
 const owner = () => allowed() && !state.user?.permission
@@ -421,8 +496,15 @@ const field = (name, label, value = '', type = 'text', required = true) =>
 const pick = (name, label, options, current) => '<label>' + escapeHtml(label) + '<select name="' + name + '">' +
   options.map(entry => Array.isArray(entry) ? option(entry[0],entry[1],current) : option(entry,entry,current)).join('') + '</select></label>'
 const check = (name,label,isChecked = false) => '<label class="check"><input type="checkbox" name="' + name + '"' + (isChecked ? ' checked' : '') + '>' + escapeHtml(label) + '</label>'
-const currency = () => pick('currency','Currency',state.data?.currencies || ['RWF'],'RWF')
-const amountFields = () => '<div class="form-columns">' + field('amount','Amount','','number').replace('type="number"','type="number" min="0.01" step="0.01"') + currency() + '</div>'
+function amountFields(detect = true) {
+  const currencies = state.data?.currencies || ['RWF']
+  const amount = detect ? '<label>Amount<input name="amount" type="text" placeholder="10000 or EUR 25.50" required></label>' :
+    '<label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label>'
+  return '<div class="form-columns">' + amount + pick('currency','Currency',
+    detect ? [['AUTO','Auto-detect'],...currencies] : currencies,detect ? 'AUTO' : 'RWF') + '</div>' +
+    (detect ? '<label>Billing country (optional)<input name="country_code" type="text" placeholder="Two-letter code, e.g. GB" maxlength="2"></label>' +
+      '<p class="form-note">Auto-detect reads a currency marker or billing country. With neither, it uses RWF.</p>' : '')
+}
 const hidden = (name,value) => '<input type="hidden" name="' + name + '" value="' + escapeHtml(value) + '">'
 const heading = (title, text, actions = '') => '<div class="page-heading"><div><h1>' + escapeHtml(title) +
   '</h1><p>' + escapeHtml(text || '') + '</p></div>' + (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>'
@@ -453,36 +535,57 @@ function notify(message, bad = false) {
 }
 
 function loginView() {
-  root.innerHTML = '<main class="login-shell"><section class="login-content">' + brand +
-    '<div class="login-form">' + envTag + '<h1>Sign in to Virtual Bank</h1><p>Open your payment sandbox or explore a demo workspace.</p>' +
-    '<form class="form-grid" id="login-form"><label>Email address<input type="email" name="email" autocomplete="username" placeholder="you@virtualbank.test" required></label>' +
-    '<label>Password<input type="password" name="password" autocomplete="current-password" placeholder="Enter your password" required></label>' +
-    '<div class="error" data-error hidden></div><button class="btn primary">Sign in</button></form>' +
-    (demoSignIn ? '<div class="demo-signin"><p>Explore with a demo account</p><div class="actions">' +
-    btn('Merchant','store','','demo-merchant') + btn('Admin','shield-check','','demo-admin') +
-    '</div></div>' : '') + '</div><footer class="login-footer"><span>Virtual Bank · Payment Gateway Sandbox</span>' +
-    anchor('API documentation','/docs','book-open') + '</footer></section>' +
-    '<aside class="login-art"><div class="login-art-inner">' + envTag + '<h2>Test payments from checkout to settlement.</h2>' +
-    '<p>Simulate card and mobile money payments, verify transactions, and trace every ledger entry.</p>' +
-    '<div class="login-art-preview"><div class="art-top"><span>Payment volume</span><span>Demo activity</span></div><div class="art-total">1,043,000 RWF</div>' +
-    '<svg viewBox="0 0 400 82" preserveAspectRatio="none" aria-hidden="true"><path d="M0 73C35 70 47 45 85 50S130 67 160 48 197 19 227 30 274 73 304 45 361 43 400 7V82H0Z" fill="#7855d255"/><path d="M0 73C35 70 47 45 85 50S130 67 160 48 197 19 227 30 274 73 304 45 361 43 400 7" fill="none" stroke="#bda3ff" stroke-width="2.4"/></svg></div></div></aside></main>'
+  const registering = location.hash === '#register'
+  const title = registering ? 'Create a merchant account' : 'Sign in to VBank'
+  const note = registering ? 'Create an application and start testing payments.' : 'Open your merchant or administrator sandbox.'
+  const passwordFields = registering ?
+    '<label>Password<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="100" placeholder="At least 10 characters" required></label>' +
+    '<label>Confirm password<input type="password" name="confirm_password" autocomplete="new-password" required></label>' :
+    '<label>Password<input type="password" name="password" autocomplete="current-password" placeholder="Enter your password" required></label>'
+  root.innerHTML = '<div class="landing-page"><main class="login-shell"><section class="login-content">' + brand() +
+    '<div class="login-form">' + envTag + '<h1>' + title + '</h1><p>' + note + '</p>' +
+    '<form class="form-grid" id="' + (registering ? 'register-form' : 'login-form') + '">' +
+    (registering ? '<label>Business name<input name="name" autocomplete="organization" maxlength="100" required></label>' : '') +
+    '<label>Email address<input type="email" name="email" autocomplete="username" maxlength="160" placeholder="you@example.com" required></label>' +
+    passwordFields + '<div class="error" data-error hidden></div><button class="btn primary">' +
+    (registering ? 'Create account' : 'Sign in') + '</button></form>' +
+    '<div class="access-switch">' + (registering ? 'Already have an account? <a href="#login">Sign in</a>' :
+      'New to VBank? <a href="#register">Create a merchant account</a>') + '</div></div></section>' +
+    '<aside class="login-art"><div class="login-art-inner"><span class="free-label">' + icon('code') + ' Free to use for developers</span>' +
+    '<h2>Virtual bank for developers.</h2><p>Build and test card, MTN MoMo, and Airtel Money integrations with virtual funds.</p>' +
+    '<div class="landing-cards"><figure class="landing-card-sample">' +
+    '<img id="sample-card-front" src="/assets/vbank-card-front.png" width="2022" height="1275" alt="Front of the VBank Visa test card for Maya Niyera">' +
+    '<img id="sample-card-back" src="/assets/vbank-card-back.png" width="2022" height="1275" loading="lazy" alt="Back of the VBank Visa test card with a test-only CVV" hidden>' +
+    '</figure><div class="landing-card-tools"><div class="card-side-toggle" role="group" aria-label="Sample card side">' +
+    '<button type="button" data-card-face="front" aria-controls="sample-card-front" aria-pressed="true">Front</button>' +
+    '<button type="button" data-card-face="back" aria-controls="sample-card-back" aria-pressed="false">Back</button></div>' +
+    '<a href="/docs#guide-test-card-details">View sample card details</a></div></div></div></aside></main>' + siteFooter(true) + '</div>'
 }
 
-async function login(email,password) {
-  const form = document.querySelector('#login-form')
+async function submitAccessForm(form) {
+  const registering = form.id === 'register-form'
+  const {email,password,name,confirm_password} = Object.fromEntries(new FormData(form))
   const failure = form.querySelector('[data-error]')
+  const button = form.querySelector('button')
   failure.hidden = true
-  root.querySelectorAll('button').forEach(button => { button.disabled = true })
+  button.disabled = true
   try {
-    const result = await req('/portal/session','POST',{email,password})
+    if (registering && password !== confirm_password) throw new Error('Passwords do not match.')
+    const result = registering ? await req('/portal/register','POST',{name,email,password}) :
+      await req('/portal/session','POST',{email,password})
     state.user = result.user
     state.app = ''
+    if (new URLSearchParams(location.search).get('next') === 'docs') {
+      location.assign('/docs#test-customers')
+      return
+    }
+    if (new URLSearchParams(location.search).get('landing') === '1') history.replaceState(null,'','/')
     await go('dashboard')
   } catch (error) {
     failure.textContent = error.message
     failure.hidden = false
   } finally {
-    root.querySelectorAll('button').forEach(button => { button.disabled = false })
+    button.disabled = false
   }
 }
 
@@ -498,7 +601,7 @@ function shell(content) {
     '</span><label><small>' + (user.role === 'customer' ? 'Banking workspace' : 'Selected application') +
     '</small><select id="workspace" aria-label="Selected application">' + apps.map(app => option(app.id,app.name,state.app)).join('') + '</select></label></div>' :
     '<div class="workspace"><span class="workspace-avatar">' + icon('store') + '</span><label><small>Workspace</small>' + escapeHtml(user.name) + '</label></div>'
-  root.innerHTML = '<div class="app-shell"><aside class="sidebar' + (state.mobile ? ' open' : '') + '">' + brand + workspace +
+  root.innerHTML = '<div class="app-shell"><aside class="sidebar' + (state.mobile ? ' open' : '') + '">' + brand(true) + workspace +
     '<nav class="nav" aria-label="Portal navigation">' + items + '</nav><div class="nav-divider"></div><footer class="sidebar-footer">' +
     '<button class="nav-link" data-action="account">' + icon('circle-user-round') + ' Account</button><button class="nav-link" data-action="signout">' + icon('log-out') +
     ' Sign out</button></footer></aside><div class="main-area"><header class="topbar"><div class="crumb"><button aria-label="Toggle navigation" class="btn-icon menu-btn" data-action="menu">' +
@@ -506,7 +609,7 @@ function shell(content) {
     '</span><strong>' + escapeHtml(humanSection(state.section)) + '</strong></div><div class="top-actions">' + envTag +
     '<button type="button" class="inline profile-trigger" data-action="account"><span class="avatar">' + escapeHtml(initials) + '</span><span class="profile-text">' +
     escapeHtml(user.name) + '<small>' + roleName[user.role] + ' account</small></span>' + icon('chevron-down') +
-    '</button></div></header><main class="main" id="main">' + content + '</main></div></div>'
+    '</button></div></header><main class="main" id="main">' + content + '</main>' + siteFooter() + '</div></div>'
 }
 
 let visit = 0
@@ -547,6 +650,7 @@ function metric(label, value, detail, symbol, color = '') {
 }
 
 function chart(data, period) {
+  const code = data.overviewCurrency || 'RWF'
   const dates = []
   const today = new Date(data.clock || Date.now())
   today.setUTCHours(0,0,0,0)
@@ -571,14 +675,14 @@ function chart(data, period) {
   const labels = xs.filter((item,i) => period === 7 || i % 5 === 0 || i === xs.length - 1).map(item =>
     '<text text-anchor="middle" x="' + item.x + '" y="157">' + new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(item.date) + '</text>').join('')
   const points = period === 7 ? xs.map(point => '<circle cx="' + point.x + '" cy="' + point.y + '" r="3" fill="#fff" stroke="#7850ed" stroke-width="1.6"><title>' +
-    escapeHtml(fmt(point.value)) + '</title></circle>').join('') : ''
-  return '<div class="panel">' + panelHead('Payment volume', fmt(total) + ' captured over ' + period + ' days',
+    escapeHtml(fmt(point.value,code)) + '</title></circle>').join('') : ''
+  return '<div class="panel">' + panelHead('Payment volume', fmt(total,code) + ' captured over ' + period + ' days',
     '<div class="segment" aria-label="Chart period"><button data-action="period-7" class="' + (period === 7 ? 'active' : '') + '">7D</button><button data-action="period-30" class="' +
-    (period === 30 ? 'active' : '') + '">30D</button></div>') + '<div class="chart-wrap"><svg class="chart" viewBox="0 0 605 168" role="img" aria-label="Daily captured payment volume in RWF">' +
+    (period === 30 ? 'active' : '') + '">30D</button></div>') + '<div class="chart-wrap"><svg class="chart" viewBox="0 0 605 168" role="img" aria-label="Daily captured payment volume in ' + escapeHtml(code) + '">' +
     '<defs><linearGradient id="chart-fill" x2="0" y2="1"><stop stop-color="#9d78ff" stop-opacity=".33"/><stop offset="1" stop-color="#b7a4ff" stop-opacity=".05"/></linearGradient></defs>' +
     axis + '<path d="' + curve + ' L 585 137 L 48 137 Z" fill="url(#chart-fill)"/><path d="' + curve +
     '" fill="none" stroke="#7952e9" stroke-width="2.5" stroke-linecap="round"/>' + points + labels +
-    '</svg><div class="chart-legend"><i></i> Captured volume · RWF</div></div></div>'
+    '</svg><div class="chart-legend"><i></i> Captured volume · ' + escapeHtml(code) + '</div></div></div>'
 }
 
 function channels(data, period) {
@@ -606,7 +710,7 @@ const schema = {
   merchants:[['name','Business'],['email','Email'],['test_email','Test email'],['state','Account status'],['applications','Applications'],['id','Merchant ID']],
   'payment-links':[['title','Title'],['amount','Amount'],['active','Status'],['url','Payment link'],['created_at','Created']],
   qr:[['title','Title'],['amount','Amount'],['active','Status'],['qr_url','QR code'],['url','Payment link']],
-  invoices:[['merchant_reference','Reference'],['recipient','Recipient'],['state','Status'],['due_at','Due date'],['redirect_url','Checkout']],
+  invoices:[['merchant_reference','Reference'],['recipient','Recipient'],['amount','Amount'],['state','Status'],['due_at','Due date'],['redirect_url','Checkout']],
   refunds:[['reference','Reference'],['amount','Amount'],['state','Status'],['remarks','Reason'],['created_at','Requested']],
   subscriptions:[['account_number','Account'],['amount','Amount'],['frequency','Frequency'],['state','Status'],['next_at','Next charge']],
   settlements:[['id','Settlement ID'],['amount','Amount'],['state','Status'],['created_at','Created']],
@@ -626,7 +730,7 @@ const schema = {
   fees:[['name','Merchant'],['id','Merchant ID'],['fee_bps','Fee (bps)'],['payment_limit','Limit (minor units)']],
   methods:[['method','Payment method'],['enabled','Status']],
   bank:[['id','Account'],['label','Type'],['customer','Customer'],['balance','Available']],
-  cards:[['id','Test card'],['label','Network'],['customer','Customer'],['balance','Available']],
+  cards:[['id','Card ID'],['customer_id','Customer ID'],['cardholder','Cardholder'],['network','Network'],['card_number','Card number'],['expiry','Expiry'],['currency','Currency']],
   mtn:[['id','Wallet ID'],['label','Network'],['customer','Customer'],['balance','Available']],
   airtel:[['id','Wallet ID'],['label','Network'],['customer','Customer'],['balance','Available']]
 }
@@ -639,6 +743,11 @@ function copyTestEmail(email) {
 function cell(row,key) {
   const value = row[key]
   if (key === 'test_email' && value) return copyTestEmail(value)
+  if (key === 'card_number' && value) {
+    const formatted = escapeHtml(formattedCardNumber(value))
+    return state.section === 'docs' ? '<button type="button" class="table-link mono" data-copy="' + escapeHtml(value) +
+      '" aria-label="Copy test card number for ' + escapeHtml(row.id) + '">' + formatted + '</button>' : formatted
+  }
   if (key === 'state' && ['customers','test-plan','docs'].includes(state.section) && value) return '<code>' + escapeHtml(value) + '</code>'
   if (state.section === 'docs' && ['virtual_card_number','mtn_number','airtel_number'].includes(key) && value) {
     const network = key === 'virtual_card_number' ? row.card_network : key === 'mtn_number' ? 'MTN' : 'Airtel'
@@ -671,13 +780,13 @@ function table(rows, columns, detail = true) {
     }).join('') + '</tr>').join('') + '</tbody></table></div>'
 }
 
-function tableView(section, rows, actions = '') {
+function tableView(section, rows, actions = '', preview = '') {
   const columns = schema[section] || []
   const visible = columns.filter(([field]) => rows.length === 0 || rows.some(row => field in row))
   const states = [...new Set(rows.map(row => row.state).filter(Boolean))].sort()
   const needle = state.search.toLowerCase()
   const filtered = rows.filter(row => (!state.status || row.state === state.status) && (!needle || Object.values(row).some(value => String(value).toLowerCase().includes(needle))))
-  return heading(humanSection(section),info[section][2],actions) + '<section class="panel table-panel"><div class="table-toolbar"><label class="search">' + icon('search') +
+  return heading(humanSection(section),info[section][2],actions) + preview + '<section class="panel table-panel"><div class="table-toolbar"><label class="search">' + icon('search') +
     '<input id="filter-search" aria-label="Search records" placeholder="Search records" value="' + escapeHtml(state.search) + '"></label>' +
     (states.length ? '<select id="filter-status" aria-label="Filter by status">' + option('','All statuses',state.status) +
       states.map(value => option(value,labelCase(value),state.status)).join('') + '</select>' : '') +
@@ -687,7 +796,8 @@ function tableView(section, rows, actions = '') {
 function dashboard(data) {
   const customer = state.user.role === 'customer'
   const admin = state.user.role === 'admin'
-  const balance = data.balances.find(row => row.currency === 'RWF')
+  const code = data.overviewCurrency || 'RWF'
+  const balance = data.balances.find(row => row.currency === code)
   const captureRate = data.totals?.total ? Math.round((data.totals.captured || 0) / data.totals.total * 100) : 0
   const newPayment = !customer && allowed() && data.app ? btn('Create test payment','plus','primary','new-payment') : ''
   const actions = customer ? '<button class="btn primary" data-nav="pay">' + icon('shopping-bag') + ' Pay merchant</button>' :
@@ -695,8 +805,8 @@ function dashboard(data) {
     btn('Export','download','','export') + newPayment
   const stats = customer ? data.instruments.map(row => metric(row.label, escapeHtml(fmt(row.balance,row.currency)),
     escapeHtml(row.id),row.method === 'BANK' ? 'landmark' : row.method === 'CARD' ? 'credit-card' : 'smartphone')).join('') :
-    metric('Captured volume',escapeHtml(fmt(data.totals?.volume)), 'Across recorded RWF payments','trending-up') +
-    metric(admin ? 'Test merchants' : 'Available balance',admin ? escapeHtml(data.counts?.merchants) : escapeHtml(fmt(balance?.available)),
+    metric('Captured volume',escapeHtml(fmt(data.totals?.volume,code)), 'Across recorded ' + escapeHtml(code) + ' payments','trending-up') +
+    metric(admin ? 'Test merchants' : 'Available balance',admin ? escapeHtml(data.counts?.merchants) : escapeHtml(fmt(balance?.available,code)),
       admin ? 'Seeded merchant accounts' : 'Ready for virtual settlement','wallet','green') +
     metric('Transactions',escapeHtml(data.totals?.total ?? 0),'All payment attempts','arrow-left-right','blue') +
     metric('Capture rate',captureRate + '%','<b>' + escapeHtml(data.totals?.captured || 0) + ' captured</b> across all attempts','circle-check','amber')
@@ -846,13 +956,26 @@ async function submitForm(form) {
 document.addEventListener('submit',event => {
   const form = event.target
   event.preventDefault()
-  if (form.id === 'login-form') {
-    const {email,password} = Object.fromEntries(new FormData(form))
-    void login(email,password)
+  if (form.id === 'login-form' || form.id === 'register-form') {
+    void submitAccessForm(form)
   } else if (form.dataset.inline) void submitForm(form)
 })
 
 document.addEventListener('click',async event => {
+  const cardFace = event.target.closest('[data-card-face]')
+  if (cardFace) {
+    for (const button of document.querySelectorAll('[data-card-face]')) {
+      const selected = button === cardFace
+      button.setAttribute('aria-pressed',String(selected))
+      document.getElementById('sample-card-' + button.dataset.cardFace).hidden = !selected
+    }
+    return
+  }
+  const jump = event.target.closest('[data-doc-jump]')
+  if (jump) {
+    document.getElementById(jump.dataset.docJump)?.scrollIntoView({ block:'start' })
+    return
+  }
   const target = event.target.closest('[data-action],[data-row],[data-nav],[data-copy]')
   if (!target) {
     if (state.mobile && !event.target.closest('.sidebar')) {
@@ -873,10 +996,7 @@ document.addEventListener('click',async event => {
   }
   if (target.dataset.row !== undefined) { showDetail(displayedRows[Number(target.dataset.row)]); return }
   const action = target.dataset.action
-  if (action.startsWith('demo-')) {
-    const emails = { 'demo-admin':'admin@virtualbank.test','demo-merchant':'merchant001@virtualbank.test' }
-    await login(emails[action],demoPassword)
-  } else if (action === 'signout') {
+  if (action === 'signout') {
     try { await req('/portal/session','DELETE'); if (dialog.open) dialog.close(); state.user = null; state.data = null; loginView() }
     catch (error) { notify(error.message,true) }
   } else if (action === 'menu') {
@@ -896,6 +1016,23 @@ document.addEventListener('click',async event => {
 
 document.addEventListener('input',event => {
   if (event.target.id === 'filter-search') { state.search = event.target.value; filterTable() }
+  if (event.target.id === 'docs-fixture-filter' || event.target.id === 'docs-api-filter') {
+    const filteringFixtures = event.target.id === 'docs-fixture-filter'
+    const query = event.target.value.trim().toLowerCase()
+    const items = document.querySelectorAll(filteringFixtures ? '#docs-fixtures tbody tr' : '[data-doc-endpoint]')
+    let count = 0
+    for (const item of items) {
+      const value = filteringFixtures ? item.textContent : item.dataset.docEndpoint
+      item.hidden = !value.toLowerCase().includes(query)
+      if (!item.hidden) count++
+    }
+    if (!filteringFixtures) {
+      for (const group of document.querySelectorAll('.api-group')) group.hidden = !group.querySelector('[data-doc-endpoint]:not([hidden])')
+    }
+    const itemName = filteringFixtures ? 'fixture' : 'endpoint'
+    document.querySelector(filteringFixtures ? '[data-fixture-count]' : '[data-endpoint-count]').textContent =
+      count + ' ' + itemName + (count === 1 ? '' : 's')
+  }
 })
 document.addEventListener('change',async event => {
   const target = event.target
@@ -911,22 +1048,30 @@ document.addEventListener('change',async event => {
     } catch (error) { qrError(error) }
   }
 })
-window.addEventListener('hashchange',() => void go(location.hash.slice(1),false))
+window.addEventListener('hashchange',() => {
+  if (location.pathname !== '/') return
+  if (state.user) void go(location.hash.slice(1),false)
+  else loginView()
+})
 dialog.addEventListener('close',() => { if (!dialog.open) dialog.replaceChildren() })
-try { demoSignIn = (await req('/portal/config')).demo_signin === true } catch { demoSignIn = false }
 if (location.pathname === '/docs') {
-  document.title = 'API Documentation | Virtual Bank'
-  const header = '<header class="checkout-header">' + brand + anchor('Open portal','/','log-in','primary') + '</header>'
+  state.section = 'docs'
+  document.title = 'API Documentation | VBank'
+  const header = '<header class="checkout-header">' + brand() + anchor('Open portal','/','log-in','primary') + '</header>'
   try {
-    root.innerHTML = header + '<main class="main public-docs">' + docs(await req('/public/docs')) + '</main>'
+    root.innerHTML = header + '<main class="main public-docs">' + docs(await req('/public/docs')) + '</main>' + siteFooter()
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block:'start' })
   } catch (error) {
-    root.innerHTML = header + '<main class="main public-docs"><div class="error">' + escapeHtml(error.message) + '</div></main>'
+    root.innerHTML = header + '<main class="main public-docs"><div class="error">' + escapeHtml(error.message) + '</div></main>' + siteFooter()
   }
+} else if (new URLSearchParams(location.search).get('landing') === '1') {
+  loginView()
 } else {
   try {
     const response = await req('/portal/session')
     state.user = response.user
-    await go(location.hash.slice(1) || 'dashboard')
+    if (new URLSearchParams(location.search).get('next') === 'docs') location.assign('/docs#test-customers')
+    else await go(location.hash.slice(1) || 'dashboard')
   } catch {
     loginView()
   }

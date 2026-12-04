@@ -80,17 +80,21 @@ export function portals(store, bank, api, inbox, config) {
     switch (section) {
       case 'dashboard': {
         const history = orders()
+        const overviewCurrency = history[0]?.currency ?? 'RWF'
         const stats = isCustomer ? [] : all("SELECT substr(o.created_at,1,10) date,SUM(o.amount) amount FROM orders o JOIN payments p ON p.order_id=o.id" +
-          " WHERE (? IS NULL OR o.app_id=?) AND o.currency='RWF' AND p.confirmation IS NOT NULL AND o.created_at>=? GROUP BY date ORDER BY date",
-          scope.appId ?? null, scope.appId ?? null, iso((app ? nowFor(app) : Date.now()) - 32 * day))
+          ' WHERE (? IS NULL OR o.app_id=?) AND o.currency=? AND p.confirmation IS NOT NULL AND o.created_at>=? GROUP BY date ORDER BY date',
+          scope.appId ?? null, scope.appId ?? null, overviewCurrency, iso((app ? nowFor(app) : Date.now()) - 32 * day))
+          .map(row => ({ ...row,amount:major(row.amount,overviewCurrency) }))
         const totals = isCustomer ? null : get("SELECT COUNT(*) total,SUM(CASE WHEN p.confirmation IS NOT NULL THEN 1 ELSE 0 END) captured," +
-          " SUM(CASE WHEN o.currency='RWF' AND p.confirmation IS NOT NULL THEN o.amount ELSE 0 END) volume" +
-          " FROM orders o LEFT JOIN payments p ON o.id=p.order_id WHERE (? IS NULL OR o.app_id=?)", scope.appId ?? null, scope.appId ?? null)
+          ' SUM(CASE WHEN o.currency=? AND p.confirmation IS NOT NULL THEN o.amount ELSE 0 END) volume' +
+          ' FROM orders o LEFT JOIN payments p ON p.order_id=o.id WHERE (? IS NULL OR o.app_id=?)',overviewCurrency,scope.appId ?? null,scope.appId ?? null)
         const dayStats = isCustomer ? [] : all("SELECT substr(o.created_at,1,10) date,i.method,COUNT(*) count FROM orders o" +
           " JOIN payments p ON o.id=p.order_id JOIN instruments i ON i.id=p.instrument_id" +
           " WHERE (? IS NULL OR o.app_id=?) AND p.confirmation IS NOT NULL AND o.created_at>=? GROUP BY date,i.method ORDER BY date",
           scope.appId ?? null, scope.appId ?? null, iso((app ? nowFor(app) : Date.now()) - 32 * day))
-        return { ...result, orders: history, stats, totals, dayStats, balances: isCustomer ? [] : balances(),
+        return { ...result, orders:history, overviewCurrency, stats,
+          totals:totals ? { ...totals,volume:major(totals.volume ?? 0,overviewCurrency) } : null,
+          dayStats, balances:isCustomer ? [] : balances(),
           counts: isCustomer ? null : { customers: get('SELECT COUNT(*) count FROM customers').count, merchants: get('SELECT COUNT(*) count FROM merchants').count },
           instruments: isCustomer && app ? walletRows(user, app, 'RWF') : [] }
       }
@@ -182,12 +186,15 @@ export function portals(store, bank, api, inbox, config) {
         seller(user)
         return { ...result, rows: isAdmin || app ? bank.reconciliation(isAdmin ? null : app)
           .map(row => ({ ...row, debits: major(row.debits,row.currency), credits: major(row.credits,row.currency) })) : [] }
-      case 'bank': case 'cards': case 'mtn': case 'airtel':
+      case 'cards':
+        admin(user)
+        return { ...result, rows:bank.testCards() }
+      case 'bank': case 'mtn': case 'airtel':
         if (!isCustomer) admin(user)
-        return { ...result, rows: isCustomer && app ? walletRows(user, app, 'RWF').filter(row => row.method === ({ bank: 'BANK', cards: 'CARD', mtn: 'MTN', airtel: 'AIRTEL' }[section])) :
+        return { ...result, rows: isCustomer && app ? walletRows(user, app, 'RWF').filter(row => row.method === ({ bank: 'BANK', mtn: 'MTN', airtel: 'AIRTEL' }[section])) :
           isCustomer ? [] : section === 'bank' ? all('SELECT c.bank_account id,u.name customer FROM customers c JOIN users u ON u.id=c.id') :
             all('SELECT n.number id,i.label,u.name customer FROM instruments i JOIN users u ON u.id=i.customer_id' +
-              ' JOIN fixture_numbers n ON n.instrument_id=i.id WHERE method=? ORDER BY i.id', { cards: 'CARD', mtn: 'MTN', airtel: 'AIRTEL' }[section]) }
+              ' JOIN fixture_numbers n ON n.instrument_id=i.id WHERE method=? ORDER BY i.id', { mtn: 'MTN', airtel: 'AIRTEL' }[section]) }
       case 'notifications':
         ensure(isCustomer, 'Customer access is required.', 403)
         return { ...result, rows: all('SELECT n.id,n.event,n.created_at,o.reference FROM notifications n JOIN orders o ON o.id=n.order_id ' +
@@ -195,7 +202,7 @@ export function portals(store, bank, api, inbox, config) {
       case 'playground': case 'docs':
         seller(user)
         return { ...result, routes: section === 'docs' ? describeRoutes(api.reference, config.origin) : api.reference,
-          ...(section === 'docs' ? { testCustomers: bank.testCustomers() } : {}),
+          ...(section === 'docs' ? { testCustomers:bank.testCustomers(),testCards:bank.testCards(),guide:config.developerGuide } : {}),
           baseUrl: config.origin, fixtures: { notification_id: app ? get(
           'SELECT id FROM ipns WHERE app_id=? AND active=1 ORDER BY rowid LIMIT 1', app.id)?.id : null } }
       case 'fees':
@@ -226,6 +233,23 @@ export function portals(store, bank, api, inbox, config) {
     const app = bank.loadApp(appId)
     bank.audit(app, actor, 'APPLICATION_CREATED', appId)
     return app
+  }
+
+  function createMerchant(input, password, actor) {
+    const name = field(input.name, 'Business name')
+    const email = field(input.email, 'Merchant email address', 160).toLowerCase()
+    const appName = input.application_name ? field(input.application_name, 'Application name') : 'Online Store'
+    ensure(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), 'Enter a valid merchant email address.')
+    ensure(!store.findUserByEmail(email), 'Email address is already registered.', 409)
+    const merchant = 'MER-' + randomUUID()
+    run('INSERT INTO users VALUES (?,?,?,?,?,0)', merchant, 'merchant', email, name, passwordHash(password))
+    const testEmail = store.ensureTestEmail(merchant,name)
+    run('INSERT INTO merchants(id,name) VALUES (?,?)', merchant, name)
+    run('INSERT INTO branches VALUES (?,?,?)', randomUUID(), merchant, 'Head office')
+    const app = createApplication(merchant, appName, actor ?? merchant)
+    bank.defaultIpn(app)
+    bank.audit(app, actor ?? merchant, actor ? 'MERCHANT_CREATED' : 'MERCHANT_REGISTERED', merchant)
+    return { merchant_id:merchant, name, email, test_email:testEmail, application_name:app.name }
   }
 
   function act(user, section, input, appId) {
@@ -280,21 +304,8 @@ export function portals(store, bank, api, inbox, config) {
 
       if (section === 'merchants' && action === 'create') {
         admin(user)
-        const name = field(input.name, 'Business name')
-        const email = field(input.email, 'Merchant email address', 160).toLowerCase()
-        const appName = input.application_name ? field(input.application_name, 'Application name') : 'Online Store'
-        ensure(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), 'Enter a valid merchant email address.')
-        ensure(!store.findUserByEmail(email), 'Email address is already registered.', 409)
-        const merchant = 'MER-' + randomUUID()
         const password = 'Vb!' + id()
-        run('INSERT INTO users VALUES (?,?,?,?,?,0)', merchant, 'merchant', email, name, passwordHash(password))
-        const testEmail = store.ensureTestEmail(merchant,name)
-        run('INSERT INTO merchants(id,name) VALUES (?,?)', merchant, name)
-        run('INSERT INTO branches VALUES (?,?,?)', randomUUID(), merchant, 'Head office')
-        const app = createApplication(merchant, appName, user.id)
-        bank.defaultIpn(app)
-        bank.audit(app, user.id, 'MERCHANT_CREATED', merchant)
-        return { merchant_id: merchant, name, email, test_email:testEmail, initial_password: password, application_name: app.name }
+        return { ...createMerchant(input,password,user.id), initial_password:password }
       }
       if (section === 'applications' && action === 'create') {
         owner(user)
@@ -461,6 +472,21 @@ export function portals(store, bank, api, inbox, config) {
     })
   }
 
+  function issueSession(userId) {
+    const token = id()
+    const expiry = Date.now() + 8 * 3600000
+    run('DELETE FROM sessions WHERE expires<=?', Date.now())
+    run('INSERT INTO sessions VALUES (?,?,?)', hash(token), userId, expiry)
+    bank.audit(null, userId, 'PORTAL_SIGN_IN')
+    return token
+  }
+
+  function register(input) {
+    const password = field(input.password, 'Password', 100)
+    ensure(password.length >= 10 && password !== DEMO_PASSWORD, 'Choose a password of at least 10 characters distinct from the shared demo password.')
+    return atomic(() => issueSession(createMerchant(input,password,null).merchant_id))
+  }
+
   function login(input) {
     const email = field(input.email, 'Email address', 160).toLowerCase()
     const password = field(input.password, 'Password', 100)
@@ -468,14 +494,7 @@ export function portals(store, bank, api, inbox, config) {
     const fallback = get("SELECT pass_hash FROM users WHERE id='admin'").pass_hash
     ensure(verifyPassword(password, user?.pass_hash ?? fallback) && (config.local || password !== DEMO_PASSWORD) &&
       user && user.role !== 'customer' && !user.disabled, 'Email or password is incorrect.', 401, 'invalid_credentials')
-    const token = id()
-    const expiry = Date.now() + 8 * 3600000
-    atomic(() => {
-      run('DELETE FROM sessions WHERE expires<=?', Date.now())
-      run('INSERT INTO sessions VALUES (?,?,?)', hash(token), user.id, expiry)
-      bank.audit(null, user.id, 'PORTAL_SIGN_IN')
-    })
-    return token
+    return atomic(() => issueSession(user.id))
   }
 
   function authenticate(token) {
@@ -486,5 +505,5 @@ export function portals(store, bank, api, inbox, config) {
       hash(token), Date.now()) ?? null
   }
 
-  return { login, authenticate, data, act, seedDashboard }
+  return { login, register, authenticate, data, act, seedDashboard }
 }

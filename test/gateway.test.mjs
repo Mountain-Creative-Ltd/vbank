@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readSheet } from 'read-excel-file/node'
 import { createApp } from '../server.mjs'
 import { DEMO_PASSWORD, fixtureStatuses } from '../db.mjs'
 
@@ -31,8 +32,9 @@ async function launch(t, dbPath = ':memory:', options = {}) {
     if (key) headers['idempotency-key'] = key
     const response = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers,
       body: body === undefined ? undefined : JSON.stringify(body) })
-    const result = response.headers.get('content-type')?.includes('application/json') ?
-      await response.json() : await response.text()
+    const type = response.headers.get('content-type') ?? ''
+    const result = type.includes('application/json') ? await response.json() :
+      type.includes('spreadsheetml.sheet') ? Buffer.from(await response.arrayBuffer()) : await response.text()
     return { code: response.status, result, headers: response.headers }
   }
 
@@ -171,9 +173,80 @@ test('OpenAPI and the portal reference document each registered merchant operati
   assert.equal(publicDocs.result.routes.length,37)
   assert.equal(Object.hasOwn(publicDocs.result,'testCustomers'),false)
   assert.equal(Object.hasOwn(publicDocs.result,'fixtures'),false)
+  const sample = publicDocs.result.sampleFixture
+  assert.deepEqual([sample.id,sample.profile,sample.purpose,sample.state,sample.card_network,
+    sample.virtual_card_number,sample.mtn_number,sample.airtel_number],
+  ['CUST001','Active customer','Successful card payments','SUCCESS','Visa','4242424242424242','0780000001','0730000001'])
+  assert.ok(!('name' in sample) && !('test_email' in sample) && !('bank_account' in sample))
+  assert.match(publicDocs.result.guide.html,/<h2 id="guide-test-customer-catalog-and-scenarios">/)
+  assert.match(publicDocs.result.guide.html,/verifyVirtualBankIpn/)
+  assert.deepEqual(docs.result.guide,publicDocs.result.guide)
+  const signedDocs = await app.request('/public/docs',{cookie})
+  assert.equal(signedDocs.result.testCustomers.length,50)
+  assert.equal(signedDocs.result.testCustomers[0].id,'CUST001')
+  assert.ok(signedDocs.result.testCustomers.every(row => !('name' in row) && !('test_email' in row) && !('bank_account' in row)))
   assert.equal((await app.request('/downloads/api-guide')).result,guide.result)
   assert.equal((await app.request('/downloads/postman')).result.item.flatMap(group => group.item).length,37)
   assert.match((await app.request('/downloads/sdk')).result,/VirtualBankClient/)
+})
+
+test('one merchant application detects all eight currencies and keeps their balances separate', async t => {
+  const app = await launch(t)
+  const merchant = await app.login('merchant001')
+  const {token} = await app.authorize(merchant,'APP-001')
+  const submit = '/v3/api/Transactions/SubmitOrderRequest'
+  const order = (id,fields) => app.request(submit,{token,body:app.orderBody(id,{
+    currency:undefined,billing_address:{email_address:'buyer@example.test'},...fields
+  })})
+  const cases = [
+    ['USD',{amount:'$12.50'},12.5],
+    ['GBP',{amount:14.5,billing_address:{email_address:'buyer@example.test',country_code:'GB'}},14.5],
+    ['RWF',{amount:1000},1000],
+    ['KES',{amount:'15.50 KES'},15.5],
+    ['UGX',{amount:1100,country_code:'UG'},1100],
+    ['TZS',{amount:1000,currency:'tzs'},1000],
+    ['ZAR',{amount:40,currency:'AUTO',country_code:'ZA'},40],
+    ['EUR',{amount:'EUR 25.50',country_code:'GB'},25.5]
+  ]
+  for (const [currency,fields,amount] of cases) {
+    const created = await order('CURRENCY-' + currency,fields)
+    assert.equal(created.code,200,JSON.stringify(created.result))
+    assert.equal(created.result.currency,currency)
+    assert.equal(created.result.amount,amount)
+    const tracking = created.result.order_tracking_id
+    const checkout = await app.request('/public/checkout/' + tracking)
+    assert.equal(checkout.result.order.currency,currency)
+    const paid = await app.request('/native/api/Sandbox/Simulate',{token,body:{
+      order_tracking_id:tracking,instrument_number:app.instrumentNumber('CARD-TEST-001'),test_status:'SUCCESS'
+    }})
+    assert.equal(paid.result.state,'COMPLETED')
+    assert.equal(paid.result.currency,currency)
+  }
+  const rejected = [
+    {amount:'EUR 25.50',currency:'USD'}, {amount:100,country_code:'CA'},
+    {amount:'UGX 12.25'}, {amount:'EUR 25.50 USD'}
+  ]
+  for (const [index,fields] of rejected.entries()) assert.equal((await order('INVALID-CURRENCY-' + index,fields)).code,400)
+  const balances = (await app.request('/native/api/Balance/GetBalance',{token})).result.balances
+  assert.deepEqual(new Set(balances.map(row => row.currency)),new Set(cases.map(([currency]) => currency)))
+  assert.ok(balances.every(row => row.available > 0))
+  const dashboard = (await app.request('/portal/dashboard',{cookie:merchant})).result
+  assert.equal(dashboard.overviewCurrency,'EUR')
+  assert.equal(dashboard.totals.volume,25.5)
+  const invoice = await app.request('/native/api/Invoices/Create',{token,body:{
+    description:'Billing test',recipient:'buyer@example.test',amount:25.50,billing_address:{country_code:'FR'}
+  }})
+  assert.equal(invoice.result.currency,'EUR')
+  assert.equal(invoice.result.amount,25.5)
+  for (const path of ['/native/api/PaymentLinks/Create','/native/api/QRCode/Generate']) {
+    const link = await app.request(path,{token,body:{title:'Currency test',amount:'£18.25'}})
+    assert.equal(link.result.currency,'GBP')
+    assert.equal(link.result.amount,18.25)
+    const checkout = await app.request('/public/links/' + link.result.id,{body:{}})
+    const linkedOrder = await app.request('/public/checkout/' + checkout.result.order_tracking_id)
+    assert.equal(linkedOrder.result.order.currency,'GBP')
+  }
+  assert.ok(app.bank.reconciliation(app.bank.loadApp('APP-001')).every(row => row.difference === 0))
 })
 
 test('admin lists all customer statuses and onboards a merchant with independent API access', async t => {
@@ -219,6 +292,29 @@ test('admin lists all customer statuses and onboards a merchant with independent
   assert.equal((await app.request(orderPath, { token })).code, 200)
 })
 
+test('an anonymous visitor can register a merchant and immediately use the merchant API', async t => {
+  const app = await launch(t)
+  const registration = { name:'Self-service Shop',email:'signup@example.test',password:'SignupTest2026!',role:'admin' }
+  const created = await app.request('/portal/register',{body:registration})
+  assert.equal(created.code,201)
+  assert.equal(created.result.user.role,'merchant')
+  assert.equal(created.result.user.email,registration.email)
+  assert.equal(created.result.user.test_email,'mountaincreativeltd+selfserviceshop@gmail.com')
+  assert.ok(!JSON.stringify(created.result).includes(registration.password))
+  const cookie = created.headers.get('set-cookie').split(';')[0]
+  const workspace = await app.request('/portal/credentials',{cookie})
+  assert.equal(workspace.result.apps.length,1)
+  assert.equal(workspace.result.app.name,'Online Store')
+  const {token} = await app.authorize(cookie,workspace.result.app.id)
+  const ipn = await app.request('/v3/api/URLSetup/GetIpnList',{token})
+  assert.equal(ipn.result[0].url,'local')
+  assert.equal((await app.request('/portal/merchants',{cookie})).code,403)
+  assert.equal((await app.request('/portal/register',{body:registration})).code,409)
+  assert.equal((await app.request('/portal/register',{body:{...registration,email:'weak@example.test',password:'short'}})).code,400)
+  assert.equal((await app.request('/portal/session',{body:{email:registration.email,password:registration.password}})).code,200)
+  assert.equal((await app.request('/portal/config')).result.demo_signin,false)
+})
+
 test('refund approval, mobile restrictions, native multiple refunds and cancellation', async t => {
   const app = await launch(t)
   const cookie = await app.login('merchant001')
@@ -255,6 +351,34 @@ test('refund approval, mobile restrictions, native multiple refunds and cancella
   assert.equal((await app.request('/public/checkout/' + cancelled,{body:{instrument_number:app.instrumentNumber('CARD-TEST-001')}})).code,409)
 })
 
+test('admin cards and signed-in documentation show complete fictional test card records', async t => {
+  const app = await launch(t)
+  const admin = await app.login('admin')
+  const merchant = await app.login('merchant001')
+  const cards = await app.request('/portal/cards',{cookie:admin})
+  assert.equal(cards.result.rows.length,50)
+  assert.deepEqual(cards.result.rows.find(row => row.id === 'CARD001'),{
+    id:'CARD001',customer_id:'CUST001',cardholder:'Maya Niyera',card_type:'Virtual debit card',
+    network:'Visa',card_number:'4242424242424242',expiry:'12/30',cvv:'123',currency:'RWF'
+  })
+  assert.equal((await app.request('/portal/cards',{cookie:merchant})).code,403)
+  const docs = await app.request('/public/docs',{cookie:merchant})
+  assert.equal(docs.result.testCustomers[0].virtual_card_number,'4242424242424242')
+  assert.ok(docs.result.testCustomers.every(row => !('cvv' in row) && !('expiry' in row)))
+  assert.deepEqual(docs.result.testCards,cards.result.rows)
+  assert.equal(new Set(docs.result.testCards.map(row => row.cardholder)).size,50)
+  assert.deepEqual(docs.result.testCards.slice(0,4).map(row => row.cardholder),[
+    'Maya Niyera','Yusuf Mugisha','Mariam Mukamana','Emmanuel Niyonzima'
+  ])
+  const signedPortalDocs = await app.request('/portal/docs',{cookie:merchant})
+  assert.deepEqual(signedPortalDocs.result.testCards,docs.result.testCards)
+  const guestDocs = await app.request('/public/docs')
+  assert.equal(Object.hasOwn(guestDocs.result,'testCards'),false)
+  for (const detail of ['Maya Niyera','Yusuf Mugisha','4242 4242 4242 4242','12/30','123','RWF']) {
+    assert.ok(guestDocs.result.guide.html.includes(detail))
+  }
+})
+
 test('merchant documentation publishes sandbox numbers that work for checkout and API simulation', async t => {
   const app = await launch(t)
   const merchant = await app.login('merchant001')
@@ -271,7 +395,12 @@ test('merchant documentation publishes sandbox numbers that work for checkout an
     assert.match(row.virtual_card_number,row.card_network === 'Visa' ? /^4\d{15}$/ : /^55\d{14}$/)
     const digits = [...row.virtual_card_number].reverse().map(Number)
     const luhn = digits.reduce((sum,digit,index) => sum + (index % 2 ? (digit > 4 ? 2 * digit - 9 : 2 * digit) : digit),0)
-    assert.notEqual(luhn % 10,0)
+    if (row.id === 'CUST001') {
+      assert.equal(row.virtual_card_number,'4242424242424242')
+      assert.equal(luhn % 10,0)
+    } else {
+      assert.notEqual(luhn % 10,0)
+    }
     assert.match(row.mtn_number,/^078\d{7}$/)
     assert.match(row.airtel_number,/^073\d{7}$/)
   }
@@ -292,6 +421,37 @@ test('merchant documentation publishes sandbox numbers that work for checkout an
       const result = await app.request('/native/api/Sandbox/Simulate',{token,body:{...body,order_tracking_id:tracking}})
       assert.equal(result.result.state,'COMPLETED')
     }
+  }
+})
+
+test('signed-in developers can download the complete sandbox customer workbook', async t => {
+  const app = await launch(t)
+  const path = '/portal/download/test-customers.xlsx'
+  assert.equal((await app.request(path)).code,401)
+  const merchant = await app.login('merchant001')
+  const admin = await app.login('admin')
+  const { result:docs } = await app.request('/public/docs',{ cookie:merchant })
+  const download = await app.request(path,{ cookie:merchant })
+  assert.equal(download.code,200)
+  assert.equal((await app.request(path,{ cookie:admin })).code,200)
+  assert.match(download.headers.get('content-disposition'),/^attachment; filename="vbank-test-customers\.xlsx"$/)
+  assert.equal(download.headers.get('cache-control'),'no-store')
+  const rows = await readSheet(download.result,'Test customers')
+  const cards = new Map(docs.testCards.map(card => [card.customer_id,card]))
+  const headerIndex = rows.findIndex(row => row[0] === 'Customer ID')
+  assert.ok(headerIndex >= 0)
+  assert.equal(rows[headerIndex].length,15)
+  assert.deepEqual(rows[headerIndex].slice(-4),['Card currency','MTN number','Airtel number','Supported payment currencies'])
+  assert.equal(docs.sampleFixture.card_currency,'RWF')
+  assert.equal(docs.currencies.length,8)
+  assert.equal(rows.length - headerIndex - 1,docs.testCustomers.length)
+  for (const [index,customer] of docs.testCustomers.entries()) {
+    const card = cards.get(customer.id)
+    assert.deepEqual(rows[headerIndex + 1 + index],[
+      customer.id,card.cardholder,customer.profile,customer.purpose,customer.state,
+      card.id,card.card_type,card.network,card.card_number,card.expiry,card.cvv,card.currency,
+      customer.mtn_number,customer.airtel_number,docs.currencies.join(', ')
+    ])
   }
 })
 

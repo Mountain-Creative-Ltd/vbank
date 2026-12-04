@@ -1,24 +1,41 @@
 import { createServer } from 'node:http'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
-import { openDatabase, hash, DEMO_PASSWORD, passwordHash, verifyPassword, fixtureStatuses } from './db.mjs'
+import { openDatabase, hash, DEMO_PASSWORD, passwordHash, verifyPassword, fixtureStatuses, currencies } from './db.mjs'
 import { engine, ensure, field, InputError, major, nowFor, callbackUrl, transaction, paymentOutcomes } from './engine.mjs'
 import { gateway } from './api.mjs'
 import { portals } from './portal.mjs'
 import { notifications } from './notifications.mjs'
 import { postmanCollection } from './postman.mjs'
 import { describeRoutes, openApi } from './api-reference.mjs'
+import { testCustomersWorkbook } from './sandbox-customer-workbook.mjs'
 import QRCode from 'qrcode'
+import MarkdownIt from 'markdown-it'
 
 const source = new URL('./', import.meta.url)
+const guideMarkdown = readFileSync(new URL('API.md',source),'utf8').replace(/^# [^\n]*\n/, '')
+const markdown = new MarkdownIt({ html:false })
+const guideTokens = markdown.parse(guideMarkdown,{})
+const guideSections = guideTokens.flatMap((token,index) => {
+  if (token.type !== 'heading_open' || token.tag !== 'h2') return []
+  const title = guideTokens[index + 1].content
+  const id = 'guide-' + title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-+$/,'')
+  token.attrSet('id',id)
+  return [{ id,title }]
+})
+const developerGuide = { html:markdown.renderer.render(guideTokens,markdown.options,{}),sections:guideSections }
 const staticFiles = {
   '/assets/styles.css': ['public/styles.css', 'text/css; charset=utf-8'],
   '/assets/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
   '/assets/icons.svg': ['node_modules/lucide/sprite.svg', 'image/svg+xml'],
   '/assets/jsqr.js': ['node_modules/jsqr/dist/jsQR.js', 'text/javascript; charset=utf-8'],
   '/assets/favicon.svg': ['public/favicon.svg', 'image/svg+xml'],
+  '/assets/vbank-logo.png': ['public/vbank-logo.png', 'image/png'],
+  '/assets/vbank-logo-dark.png': ['public/vbank-logo-dark.png', 'image/png'],
+  '/assets/vbank-card-front.png': ['public/vbank-card-front.png', 'image/png'],
+  '/assets/vbank-card-back.png': ['public/vbank-card-back.png', 'image/png'],
   '/assets/checkout.js': ['public/checkout.js', 'text/javascript; charset=utf-8'],
   '/assets/inter.woff2': ['node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', 'font/woff2']
 }
@@ -80,7 +97,7 @@ export function createApp(options = {}) {
   const origin = publicUrl.origin
   const local = ['127.0.0.1','localhost','[::1]'].includes(publicUrl.hostname)
   ensure(publicUrl.protocol === 'https:' || (local && publicUrl.protocol === 'http:'), 'The public sandbox origin requires HTTPS.')
-  const config = { host, port, origin, local, webhookOrigins: new Set((process.env.VBANK_WEBHOOK_ORIGINS ?? '').split(',').map(part => part.trim()).filter(Boolean).map(raw => {
+  const config = { host, port, origin, local, developerGuide, webhookOrigins: new Set((process.env.VBANK_WEBHOOK_ORIGINS ?? '').split(',').map(part => part.trim()).filter(Boolean).map(raw => {
     const url = new URL(raw)
     ensure(url.protocol === 'https:' && !url.username && !url.password, 'Webhook allowlist entries must be HTTPS origins.')
     return url.origin
@@ -108,10 +125,24 @@ export function createApp(options = {}) {
   const inbox = notifications(store, config)
   const api = gateway(store, bank, inbox, config)
   const contract = openApi(api.reference, origin)
-  const publicReference = { baseUrl:origin, routes:describeRoutes(api.reference,origin) }
+  const supportedCurrencies = Object.keys(currencies)
+  const sampleCard = bank.testCards().find(card => card.customer_id === 'CUST001')
+  const publicReference = { baseUrl:origin, routes:describeRoutes(api.reference,origin), guide:developerGuide, currencies:supportedCurrencies,
+    sampleFixture:{ ...bank.testCustomers().find(fixture => fixture.id === 'CUST001'),
+      cardholder:sampleCard?.cardholder,card_currency:sampleCard?.currency } }
   const portal = portals(store, bank, api, inbox, config)
   if (local && options.demo !== false && process.env.VBANK_DEMO_ACTIVITY !== '0') portal.seedDashboard()
   const loginAttempts = new Map()
+  const registrationAttempts = new Map()
+
+  function limitAttempts(attempts, address, limit, message) {
+    const stamp = Date.now()
+    for (const [key, item] of attempts) if (item.until < stamp) attempts.delete(key)
+    const current = attempts.get(address) ?? { count:0, until:stamp + 60_000 }
+    ensure(current.count < limit, message, 429)
+    current.count++
+    attempts.set(address,current)
+  }
 
   function publicOrder(orderId) {
     const entry = get('SELECT app_id FROM orders WHERE id=?', orderId)
@@ -141,7 +172,12 @@ export function createApp(options = {}) {
       const input = Object.fromEntries(url.searchParams)
       if (path === '/health' && canRead) return json(response, 200, { status: 'ok', storage: 'SQLite' })
       if (path === '/openapi.json' && method === 'GET') return json(response, 200, contract)
-      if (path === '/public/docs' && method === 'GET') return json(response, 200, publicReference)
+      if (path === '/public/docs' && method === 'GET') {
+        const user = portal.authenticate(token)
+        const fixtures = user && ['merchant','admin'].includes(user.role) ?
+          { testCustomers:bank.testCustomers(),testCards:bank.testCards() } : {}
+        return json(response, 200, { ...publicReference,...fixtures })
+      }
       if (canRead && Object.hasOwn(staticFiles, path)) return await serve(response, ...staticFiles[path], method === 'HEAD')
       if (/^\/(?:v3\/|native\/)?api\//.test(path)) {
         ensure(['GET','POST'].includes(method), 'Method is not supported.', 405)
@@ -152,20 +188,20 @@ export function createApp(options = {}) {
         const result = api.handle(method, path, method === 'POST' ? await readJson(request) : input, context)
         return json(response, context.http ?? 200, result)
       }
-      if (path === '/portal/config' && canRead) return json(response, 200, { demo_signin: local })
+      if (path === '/portal/config' && canRead) return json(response, 200, { demo_signin:false, merchant_registration:true })
       if (method === 'POST' || method === 'DELETE') {
         ensure(!request.headers.origin || request.headers.origin === origin || (local && request.headers.origin === 'http://localhost:' + port),
           'Request origin is not allowed.', 403, 'origin_denied')
         ensure(request.headers['sec-fetch-site'] !== 'cross-site', 'Request origin is not allowed.', 403, 'origin_denied')
       }
+      if (path === '/portal/register' && method === 'POST') {
+        limitAttempts(registrationAttempts,request.socket.remoteAddress,10,'Too many registration attempts. Try again in a minute.')
+        const session = portal.register(await readJson(request))
+        return json(response, 201, { user:portal.authenticate(session) }, { 'set-cookie':authCookie(session,origin.startsWith('https:')) })
+      }
       if (path === '/portal/session' && method === 'POST') {
         const address = request.socket.remoteAddress
-        const stamp = Date.now()
-        for (const [key, item] of loginAttempts) if (item.until < stamp) loginAttempts.delete(key)
-        const current = loginAttempts.get(address) ?? { count: 0, until: stamp + 60_000 }
-        ensure(current.count < 15, 'Too many sign-in attempts. Try again in a minute.', 429)
-        current.count++
-        loginAttempts.set(address, current)
+        limitAttempts(loginAttempts,address,15,'Too many sign-in attempts. Try again in a minute.')
         const session = portal.login(await readJson(request))
         loginAttempts.delete(address)
         return json(response, 200, { user: portal.authenticate(session) }, { 'set-cookie': authCookie(session, origin.startsWith('https:')) })
@@ -174,6 +210,17 @@ export function createApp(options = {}) {
         ensure(request.headers['sec-fetch-site'] !== 'cross-site', 'Request origin is not allowed.', 403)
         run('DELETE FROM sessions WHERE token_hash=?', hash(token))
         return json(response, 200, {}, { 'set-cookie': authCookie('', origin.startsWith('https:')) })
+      }
+      if (path === '/portal/download/test-customers.xlsx' && method === 'GET') {
+        const user = portal.authenticate(token)
+        ensure(user, 'Sign in to download test customers.', 401, 'sign_in_required')
+        ensure(['merchant','admin'].includes(user.role), 'Merchant access is required.', 403)
+        const workbook = await testCustomersWorkbook(bank.testCustomers(),bank.testCards(),supportedCurrencies)
+        response.writeHead(200, { ...securityHeaders,
+          'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'content-disposition':'attachment; filename="vbank-test-customers.xlsx"',
+          'content-length':workbook.byteLength })
+        return response.end(workbook)
       }
       const download = /^\/(downloads|portal\/download)\/(postman|sdk|api-guide)$/.exec(path)
       if (download && method === 'GET') {
