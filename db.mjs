@@ -105,6 +105,23 @@ export function openDatabase(path) {
   const get = (sql, ...parameters) => db.prepare(sql).get(...parameters)
   const all = (sql, ...parameters) => db.prepare(sql).all(...parameters)
   const run = (sql, ...parameters) => db.prepare(sql).run(...parameters)
+  const findUserByEmail = email => get('SELECT * FROM users WHERE email=?', email) ??
+    get('SELECT u.* FROM user_test_emails e JOIN users u ON u.id=e.user_id WHERE e.address=?', email)
+  function ensureTestEmail(userId, name) {
+    const existing = get('SELECT address FROM user_test_emails WHERE user_id=?', userId)
+    if (existing) return existing.address
+    const slug = name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,38) || 'user'
+    let suffix = 1
+    while (true) {
+      const address = 'mountaincreativeltd+' + slug + (suffix === 1 ? '' : suffix) + '@gmail.com'
+      const assigned = findUserByEmail(address)
+      if (!assigned || assigned.id === userId) {
+        run('INSERT INTO user_test_emails VALUES (?,?)', userId, address)
+        return address
+      }
+      suffix++
+    }
+  }
   const atomic = operation => {
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -150,6 +167,9 @@ export function openDatabase(path) {
   atomic(() => {
     run("UPDATE users SET disabled=1 WHERE role='customer' AND disabled=0")
     run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role='customer')")
+    for (const user of all('SELECT u.id,u.name FROM users u LEFT JOIN user_test_emails e ON e.user_id=u.id WHERE e.user_id IS NULL ORDER BY u.rowid')) {
+      ensureTestEmail(user.id,user.name)
+    }
     const statuses = Object.keys(fixtureStatuses)
     all('SELECT id FROM customers ORDER BY id').forEach(({ id: customer }, index) => {
       const recommended = recommendedFixtures['CUST' + customer.slice(4)]
@@ -164,5 +184,5 @@ export function openDatabase(path) {
       run('INSERT INTO fixture_numbers VALUES (?,?) ON CONFLICT(instrument_id) DO UPDATE SET number=excluded.number',instrument.id,number)
     }
   })
-  return { db, get, all, run, atomic }
+  return { db, get, all, run, atomic, findUserByEmail, ensureTestEmail }
 }

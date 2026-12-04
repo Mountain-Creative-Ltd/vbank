@@ -295,6 +295,46 @@ test('merchant documentation publishes sandbox numbers that work for checkout an
   }
 })
 
+test('all users have unique Gmail aliases with role and billing isolation', async t => {
+  const app = await launch(t)
+  assert.equal(app.store.get('SELECT COUNT(*) n FROM user_test_emails').n,61)
+  const admin = await app.login('admin')
+  const {result:directory} = await app.request('/portal/customers',{cookie:admin})
+  const aline = directory.rows.find(row => row.id === 'CUST001')
+  assert.equal(aline.test_email,'mountaincreativeltd+alineuwase@gmail.com')
+  assert.ok(directory.rows.every(row => /^mountaincreativeltd\+[a-z0-9]+@gmail\.com$/.test(row.test_email)))
+  assert.equal((await app.request('/portal/session',{body:{email:aline.test_email,password:DEMO_PASSWORD}})).code,401)
+  const merchantSession = await app.request('/portal/session',{body:{
+    email:'MountainCreativeLtd+DemoMerchant@gmail.com',password:DEMO_PASSWORD
+  }})
+  assert.equal(merchantSession.result.user.id,'MER-001')
+  const merchant = merchantSession.headers.get('set-cookie').split(';')[0]
+  const catalog = (await app.request('/portal/docs',{cookie:merchant})).result.testCustomers
+  assert.ok(catalog.every(row => !('test_email' in row)))
+  const duplicate = await app.request('/portal/merchants',{cookie:admin,body:{
+    action:'create',name:'Duplicate alias',email:aline.test_email
+  }})
+  assert.equal(duplicate.code,409)
+  const added = await app.request('/portal/merchants',{cookie:admin,body:{
+    action:'create',name:'Demo Merchant',email:'new-merchant@virtualbank.test'
+  }})
+  assert.equal(added.result.test_email,'mountaincreativeltd+demomerchant2@gmail.com')
+  const team = await app.request('/portal/team?app=APP-001',{cookie:merchant,body:{
+    action:'create',name:'Éric Example',email:'eric@virtualbank.test',password:'Test password 2026',permission:'viewer'
+  }})
+  assert.equal(team.result.test_email,'mountaincreativeltd+ericexample@gmail.com')
+  const {token} = await app.authorize(merchant,'APP-001')
+  const order = await app.request('/v3/api/Transactions/SubmitOrderRequest',{token,body:app.orderBody('EMAIL-ALIAS',{
+    billing_address:{email_address:aline.test_email}
+  })})
+  assert.equal(order.code,200)
+  const checkout = '/public/checkout/' + order.result.order_tracking_id
+  const wrongCustomer = await app.request(checkout,{body:{instrument_number:app.instrumentNumber('MTN-TEST-002'),test_status:'SUCCESS'}})
+  assert.equal(wrongCustomer.code,403)
+  const assignedCustomer = await app.request(checkout,{body:{instrument_number:aline.mtn_number,test_status:'SUCCESS'}})
+  assert.equal(assignedCustomer.result.order.state,'COMPLETED')
+})
+
 test('all 72 status and channel combinations work through checkout without customer login', async t => {
   const app = await launch(t)
   const admin = await app.login('admin')

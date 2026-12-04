@@ -126,9 +126,9 @@ export function portals(store, bank, api, inbox, config) {
       }
       case 'merchants':
         admin(user)
-        return { ...result, rows: all("SELECT m.*,u.email,CASE WHEN u.disabled=1 THEN 'DISABLED' ELSE 'ACTIVE' END state," +
+        return { ...result, rows: all("SELECT m.*,u.email,e.address test_email,CASE WHEN u.disabled=1 THEN 'DISABLED' ELSE 'ACTIVE' END state," +
           " (SELECT COUNT(*) FROM apps a WHERE a.merchant_id=m.id AND a.state<>'DELETED') applications" +
-          ' FROM merchants m JOIN users u ON u.id=m.id ORDER BY m.rowid DESC') }
+          ' FROM merchants m JOIN users u ON u.id=m.id JOIN user_test_emails e ON e.user_id=u.id ORDER BY m.rowid DESC') }
       case 'payment-links': case 'qr':
         seller(user)
         return { ...result, rows: app ? api.links(app).filter(entry => entry.kind === (section === 'qr' ? 'QR' : 'LINK')) : [] }
@@ -159,7 +159,8 @@ export function portals(store, bank, api, inbox, config) {
         return { ...result, rows: app ? all('SELECT * FROM branches WHERE merchant_id=? ORDER BY name', app.merchant_id) : [] }
       case 'team':
         seller(user)
-        return { ...result, rows: app ? all('SELECT u.id,u.name,u.email,t.permission,u.disabled FROM team t JOIN users u ON u.id=t.user_id WHERE t.merchant_id=?', app.merchant_id) : [] }
+        return { ...result, rows: app ? all('SELECT u.id,u.name,u.email,e.address test_email,t.permission,u.disabled FROM team t' +
+          ' JOIN users u ON u.id=t.user_id JOIN user_test_emails e ON e.user_id=u.id WHERE t.merchant_id=?', app.merchant_id) : [] }
       case 'ipn-settings':
         seller(user)
         return { ...result, rows: app ? all('SELECT * FROM ipns WHERE app_id=? ORDER BY rowid DESC', app.id) : [], allowedOrigins: [...config.webhookOrigins] }
@@ -283,16 +284,17 @@ export function portals(store, bank, api, inbox, config) {
         const email = field(input.email, 'Merchant email address', 160).toLowerCase()
         const appName = input.application_name ? field(input.application_name, 'Application name') : 'Online Store'
         ensure(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), 'Enter a valid merchant email address.')
-        ensure(!get('SELECT id FROM users WHERE email=?', email), 'Email address is already registered.', 409)
+        ensure(!store.findUserByEmail(email), 'Email address is already registered.', 409)
         const merchant = 'MER-' + randomUUID()
         const password = 'Vb!' + id()
         run('INSERT INTO users VALUES (?,?,?,?,?,0)', merchant, 'merchant', email, name, passwordHash(password))
+        const testEmail = store.ensureTestEmail(merchant,name)
         run('INSERT INTO merchants(id,name) VALUES (?,?)', merchant, name)
         run('INSERT INTO branches VALUES (?,?,?)', randomUUID(), merchant, 'Head office')
         const app = createApplication(merchant, appName, user.id)
         bank.defaultIpn(app)
         bank.audit(app, user.id, 'MERCHANT_CREATED', merchant)
-        return { merchant_id: merchant, name, email, initial_password: password, application_name: app.name }
+        return { merchant_id: merchant, name, email, test_email:testEmail, initial_password: password, application_name: app.name }
       }
       if (section === 'applications' && action === 'create') {
         owner(user)
@@ -446,12 +448,14 @@ export function portals(store, bank, api, inbox, config) {
         const password = field(input.password, 'Temporary password')
         ensure(/^[^@\s]+@[^@\s]+\.test$/.test(email), 'Use a sandbox email ending in .test.')
         ensure(password.length >= 12 && ['viewer','operator'].includes(input.permission), 'Set a temporary password of at least 12 characters and a permission.')
-        ensure(!get('SELECT id FROM users WHERE email=?', email), 'Email address is already registered.', 409)
+        ensure(!store.findUserByEmail(email), 'Email address is already registered.', 409)
         const userId = randomUUID()
-        run('INSERT INTO users VALUES (?,?,?,?,?,0)', userId, 'merchant', email, field(input.name, 'Name'), passwordHash(password))
+        const name = field(input.name, 'Name')
+        run('INSERT INTO users VALUES (?,?,?,?,?,0)', userId, 'merchant', email, name, passwordHash(password))
+        const testEmail = store.ensureTestEmail(userId,name)
         run('INSERT INTO team VALUES (?,?,?)', userId, app.merchant_id, input.permission)
         bank.audit(app, user.id, 'TEAM_MEMBER_CREATED', userId)
-        return { message: 'Sandbox team member created.' }
+        return { message: 'Sandbox team member created.', test_email:testEmail }
       }
       ensure(false, 'Portal action was not found.', 404)
     })
@@ -460,7 +464,7 @@ export function portals(store, bank, api, inbox, config) {
   function login(input) {
     const email = field(input.email, 'Email address', 160).toLowerCase()
     const password = field(input.password, 'Password', 100)
-    const user = get('SELECT * FROM users WHERE email=?', email)
+    const user = store.findUserByEmail(email)
     const fallback = get("SELECT pass_hash FROM users WHERE id='admin'").pass_hash
     ensure(verifyPassword(password, user?.pass_hash ?? fallback) && (config.local || password !== DEMO_PASSWORD) &&
       user && user.role !== 'customer' && !user.disabled, 'Email or password is incorrect.', 401, 'invalid_credentials')
@@ -476,8 +480,9 @@ export function portals(store, bank, api, inbox, config) {
 
   function authenticate(token) {
     if (!token || token.length > 150) return null
-    return get("SELECT u.id,u.role,u.name,u.email,COALESCE(t.merchant_id,CASE WHEN u.role='merchant' THEN u.id END) merchant_id,t.permission" +
-      " FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN team t ON t.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.disabled=0 AND u.role<>'customer'",
+    return get("SELECT u.id,u.role,u.name,u.email,e.address test_email,COALESCE(t.merchant_id,CASE WHEN u.role='merchant' THEN u.id END) merchant_id,t.permission" +
+      " FROM sessions s JOIN users u ON u.id=s.user_id JOIN user_test_emails e ON e.user_id=u.id" +
+      " LEFT JOIN team t ON t.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.disabled=0 AND u.role<>'customer'",
       hash(token), Date.now()) ?? null
   }
 

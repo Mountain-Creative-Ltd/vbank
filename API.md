@@ -71,7 +71,7 @@ For a server-side simulation, POST to **/native/api/Sandbox/Simulate** with the 
 
 The **Banking test statuses** selector at checkout lets testers choose one of 18 statuses on each of Visa, Mastercard, MTN MoMo, and Airtel Money. **ON_HOLD** leaves a payment pending for review. **CAPTURED** records an authorization and its successful capture. **SETTLED** records a sandbox settlement, and **REFUND_PENDING** creates a separate refund request.
 
-Choose a unique order reference of 1–50 characters containing letters, digits, dots, colons, underscores, or hyphens. Amounts use major currency units. RWF and UGX require whole units. KES, TZS, USD, and ZAR accept up to two decimal places.
+Choose a unique order reference of 1–50 characters containing letters, digits, dots, colons, underscores, or hyphens. Amounts use major currency units. RWF and UGX require whole units. KES, TZS, USD, and ZAR accept up to two decimal places. To assign an order to a specific fixture, put its Gmail test alias from **Admin → Customers** in **billing_address.email_address** and use that fixture’s payment number at checkout.
 
 ### 3. Verify the result
 

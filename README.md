@@ -23,6 +23,8 @@ The local Admin and Merchant demo accounts use the password **VirtualBank!2026**
 
 Open **Admin → Customers** to see all 50 profiles, including CUST001–CUST010, with their default status, testing purpose, virtual card, MTN number, and Airtel number. Open **Admin → Payment test plan** for the 72 cases covering 18 statuses on each of Visa, Mastercard, MTN MoMo, and Airtel Money.
 
+Every sandbox user has a unique **Test email** under **mountaincreativeltd@gmail.com**, such as **mountaincreativeltd+alineuwase@gmail.com**. Admin can copy fixture aliases from **Customers** and merchant aliases from **Merchants**. Merchant team owners can view team aliases, and signed-in users can copy their own from the account menu. Admins, merchants, and teammates can sign in with either their original address or their test alias. Use a customer fixture’s alias as the billing email to associate a test order with that fixture.
+
 Open **Admin → Merchants → Add merchant** to create a merchant with a first application and a local IPN inbox. Copy the generated sign-in details from the confirmation dialog. The merchant can sign in, change their password from the account menu, and create credentials under **API credentials**. They can also add applications under **Applications** and generate credentials for each one.
 
 ## Verify a payment

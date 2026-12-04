@@ -181,7 +181,9 @@ function modalForm(title, description, section, fields, button, appOverride = ''
 
 function account() {
   const details = '<div class="stack">' + '<div class="record"><span>Signed in as</span><strong>' + escapeHtml(state.user.name) +
-    '</strong><span>' + escapeHtml(state.user.email) + '</span></div><div class="actions">' +
+    '</strong><span>' + escapeHtml(state.user.email) + '</span></div>' +
+    (state.user.test_email ? '<div class="record"><span>Test email</span><strong>' + copyTestEmail(state.user.test_email) + '</strong></div>' : '') +
+    '<div class="actions">' +
     (state.user.role === 'customer' ? '<button class="btn" data-nav="profile">Profile</button>' : '') +
     '<button class="btn" data-nav="security">Change password</button>' +
     btn('Sign out','log-out','','signout') + '</div></div>'
@@ -201,7 +203,7 @@ function resultDialog(title, values) {
       escapeHtml(JSON.stringify({consumer_key:values.consumer_key,consumer_secret:values.consumer_secret,webhook_secret:values.webhook_secret},null,2)) +
       '">' + icon('copy') + ' Copy credentials</button>' : '') +
     (values.initial_password ? '<button type="button" class="btn primary" data-copy="' +
-      escapeHtml('Email: ' + values.email + '\nInitial password: ' + values.initial_password) + '">' + icon('copy') +
+      escapeHtml('Email: ' + (values.test_email || values.email) + '\nInitial password: ' + values.initial_password) + '">' + icon('copy') +
       ' Copy sign-in details</button>' : '') + '</div></div>',
     values.initial_password ? 'Copy the sign-in details now. The merchant can sign in and generate credentials from API credentials.' :
       values.consumer_secret ? 'Copy the secrets now. The portal only displays them once.' : '')
@@ -599,9 +601,9 @@ function channels(data, period) {
 const txColumns = [['merchant_reference','Reference'],['customer','Customer'],['payment_method','Method'],['amount','Amount'],['state','Status'],['created_date','Created']]
 const schema = {
   transactions:txColumns, receipts:txColumns, reversals:txColumns, approvals:txColumns, requests:txColumns,
-  customers:[['id','Customer ID'],['name','Customer'],['profile','Profile'],['purpose','Testing purpose'],['state','Default status'],['virtual_card_number','Virtual card'],['mtn_number','MTN number'],['airtel_number','Airtel number']],
+  customers:[['id','Customer ID'],['name','Customer'],['test_email','Test email'],['profile','Profile'],['purpose','Testing purpose'],['state','Default status'],['virtual_card_number','Virtual card'],['mtn_number','MTN number'],['airtel_number','Airtel number']],
   'test-plan':[['id','Case'],['channel','Payment channel'],['state','Test status'],['customer','Customer fixture'],['description','Expected outcome']],
-  merchants:[['name','Business'],['email','Email'],['state','Account status'],['applications','Applications'],['id','Merchant ID']],
+  merchants:[['name','Business'],['email','Email'],['test_email','Test email'],['state','Account status'],['applications','Applications'],['id','Merchant ID']],
   'payment-links':[['title','Title'],['amount','Amount'],['active','Status'],['url','Payment link'],['created_at','Created']],
   qr:[['title','Title'],['amount','Amount'],['active','Status'],['qr_url','QR code'],['url','Payment link']],
   invoices:[['merchant_reference','Reference'],['recipient','Recipient'],['state','Status'],['due_at','Due date'],['redirect_url','Checkout']],
@@ -611,7 +613,7 @@ const schema = {
   applications:[['name','Application'],['id','Application ID'],['state','Status'],['methods','Methods'],['created_at','Created']],
   credentials:[['name','Application'],['consumer_key','Consumer key'],['credential_ready','Credentials'],['permissions','Permissions']],
   branches:[['name','Branch'],['id','Branch ID']],
-  team:[['name','Name'],['email','Email'],['permission','Permission'],['disabled','Access']],
+  team:[['name','Name'],['email','Email'],['test_email','Test email'],['permission','Permission'],['disabled','Access']],
   'ipn-settings':[['id','Notification ID'],['url','Destination'],['method','Method'],['mode','Mode'],['active','Status']],
   'api-logs':[['method','Method'],['path','Endpoint'],['result','HTTP'],['duration_ms','Latency (ms)'],['summary','Result'],['created_at','Date']],
   'ipn-logs':[['event','Event'],['order_id','Order'],['method','Method'],['state','Status'],['attempts','Attempts'],['created_at','Created']],
@@ -630,8 +632,13 @@ const schema = {
 }
 
 const fieldLabels = Object.fromEntries(Object.values(schema).flat())
+function copyTestEmail(email) {
+  return '<button type="button" class="table-link" data-copy="' + escapeHtml(email) + '" aria-label="Copy test email ' +
+    escapeHtml(email) + '">' + escapeHtml(email) + '</button>'
+}
 function cell(row,key) {
   const value = row[key]
+  if (key === 'test_email' && value) return copyTestEmail(value)
   if (key === 'state' && ['customers','test-plan','docs'].includes(state.section) && value) return '<code>' + escapeHtml(value) + '</code>'
   if (state.section === 'docs' && ['virtual_card_number','mtn_number','airtel_number'].includes(key) && value) {
     const network = key === 'virtual_card_number' ? row.card_network : key === 'mtn_number' ? 'MTN' : 'Airtel'

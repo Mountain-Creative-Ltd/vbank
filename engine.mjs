@@ -148,8 +148,8 @@ export function engine(store, config) {
     const billingKeys = ['email_address','phone_number','country_code','first_name','middle_name','last_name','line_1','line_2','city','state','postal_code','zip_code']
     const billingAddress = Object.fromEntries(billingKeys.filter(key => billing[key] !== undefined).map(key => [key, field(String(billing[key]), key, 160)]))
     ensure(!external || billingAddress.email_address || billingAddress.phone_number, 'A billing email or phone number is required.')
-    const customerHint = input.customer_id || (billingAddress.email_address && get(
-      "SELECT id FROM users WHERE role='customer' AND email=?", billingAddress.email_address.toLowerCase())?.id) || null
+    const billingUser = billingAddress.email_address && store.findUserByEmail(billingAddress.email_address.toLowerCase())
+    const customerHint = input.customer_id || (billingUser?.role === 'customer' ? billingUser.id : null)
     ensure(!customerHint || get('SELECT id FROM customers WHERE id=?', customerHint), 'Unknown test customer.')
     const orderId = randomUUID()
     run('INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', orderId, app.id, reference, amount,
@@ -549,18 +549,18 @@ export function engine(store, config) {
     audit(app, app.id, 'SANDBOX_RESET')
   }
 
-  const customers = () => all("SELECT 'CUST'||substr(c.id,5) id,u.name,f.status state,c.bank_account," +
+  const customers = () => all("SELECT 'CUST'||substr(c.id,5) id,u.name,f.status state,c.bank_account,e.address test_email," +
     " MAX(CASE WHEN i.method='CARD' THEN n.number END) virtual_card_number," +
     " MAX(CASE WHEN i.method='MTN' THEN n.number END) mtn_number," +
     " MAX(CASE WHEN i.method='AIRTEL' THEN n.number END) airtel_number," +
     " MAX(CASE WHEN i.method='CARD' THEN i.label END) card_network" +
-    ' FROM customers c JOIN users u ON u.id=c.id JOIN fixture_statuses f ON f.customer_id=c.id' +
+    ' FROM customers c JOIN users u ON u.id=c.id JOIN user_test_emails e ON e.user_id=u.id JOIN fixture_statuses f ON f.customer_id=c.id' +
     ' JOIN instruments i ON i.customer_id=c.id JOIN fixture_numbers n ON n.instrument_id=i.id' +
     ' GROUP BY c.id ORDER BY c.id').map(customer => {
     const [profile,purpose] = recommendedFixtures[customer.id] ?? ['Active customer',fixtureStatuses[customer.state]]
     return { ...customer, profile, purpose, description:fixtureStatuses[customer.state] }
   })
-  const testCustomers = () => customers().map(({name,bank_account,...fixture}) => fixture)
+  const testCustomers = () => customers().map(({name,bank_account,test_email,...fixture}) => fixture)
   function reconciliation(app) {
     return all('SELECT j.id,j.currency,j.kind,j.reference,j.created_at, SUM(l.amount) AS difference,' +
       ' SUM(CASE WHEN l.amount>0 THEN l.amount ELSE 0 END) AS credits, -SUM(CASE WHEN l.amount<0 THEN l.amount ELSE 0 END) AS debits' +
