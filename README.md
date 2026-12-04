@@ -12,14 +12,7 @@ npm install
 npm start
 ~~~
 
-Open [Virtual Bank](http://127.0.0.1:4310/) and sign in, or choose **Create a merchant account**. The first launch creates *data/vbank.sqlite* with ten merchants, 50 customer fixtures, and 150 sandbox payment numbers. The seed also creates sample activity for the Online Store application.
-
-| Role | Demo email |
-| --- | --- |
-| Admin | admin@virtualbank.test |
-| Merchant | merchant001@virtualbank.test |
-
-The local Admin and Merchant demo accounts use the password **VirtualBank!2026**. Other seeded merchant addresses run from *merchant001* through *merchant010*. Hosted checkout needs only an order link and a sandbox payment number.
+Open [Virtual Bank](http://127.0.0.1:4310/) and choose **Create a merchant account** or sign in with your own account. The first launch creates *data/vbank.sqlite* with 50 customer fixtures and 150 sandbox payment numbers. To test hosted checkout, use an order link and a sandbox payment number.
 
 Open **Admin → Customers** to see all 50 profiles, including CUST001–CUST010, with their default status, testing purpose, virtual card, MTN number, and Airtel number. Open **Admin → Payment test plan** for the 72 cases covering 18 statuses on each of Visa, Mastercard, MTN MoMo, and Airtel Money.
 
@@ -43,8 +36,6 @@ Anyone can register a merchant from the sign-in page with a business name, email
 - Use **API documentation** on the home page or open **/docs** for the full [developer guide](API.md), a searchable reference for all 37 operations, Postman, and the JavaScript SDK. Sign in to search and copy numbers from all 50 testing customers on the documentation page. The OpenAPI contract is served at **/openapi.json**. Use **/v3/api/** for compatibility contracts and **/native/api/** for extended responses and refund behavior. Native extensions also accept the **/v3/api/** prefix.
 - Enable subscription orders with **account_number** and **subscription_details**. Pay with a test card and give consent at checkout. **Simulation rules** provides an application-specific clock for renewals, retries, and expiry.
 
-The gateway follows the public Pesapal API 3.0 reference as a sandbox implementation. Integration tests exercise the local service. [Pesapal API 3.0 reference](https://developer.pesapal.com/how-to-integrate/e-commerce/api-30-json/api-reference)
-
 ### Notifications
 
 The local inbox records GET and POST delivery simulations in SQLite. To allow real HTTPS delivery to a test receiver, set **VBANK_WEBHOOK_ORIGINS** to a comma-separated list of HTTPS origins and restart. The delivery worker checks and pins a public IPv4 address and rejects redirects and private destinations. Compatibility notifications require a JSON acknowledgement with **status** set to **200**. Native notifications accept a successful HTTP response.
@@ -57,6 +48,33 @@ event_id, order_tracking_id, merchant_reference, order_status, payment_status, e
 
 Omit **account_reference** when absent and encode a missing **payment_status** as the empty string. Sign only the event fields. The signature header prefixes the hexadecimal value with **sha256=**. Use the webhook secret displayed during credential generation. The native **event_id** is stable across retries and duplicate notifications.
 
+### Merchant action emails
+
+VBank sends HTML and plain-text emails to the merchant account’s registered email address. The account owner receives notifications for their application, including actions by team members, administrators, API clients and hosted checkout. Routine reads, API token requests and repeated idempotent requests do not generate new messages. Seeded `.test` and other reserved addresses are skipped.
+
+| Area | Email templates |
+| --- | --- |
+| Account and team | Welcome, administrator provisioning, sign-in and sign-out, password and profile changes, team access and new branches |
+| Application and API | Application lifecycle, credential rotation and revocation, permissions, fees and limits, payment methods, checkout and refund settings |
+| Payments | New orders, cancellations and expirations, payment outcomes, reversals, invoices, payment links and QR codes |
+| Funds and subscriptions | Refund requests and decisions, disputes and chargebacks, settlements, subscription lifecycle and recurring payment outcomes |
+| Sandbox and IPN | Simulation settings, clock changes and resets, IPN registrations, deactivation and replay requests |
+
+Set these variables in the ignored **.env** file for local use, or in the service environment for public deployment:
+
+~~~dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=mountaincreativeltd@gmail.com
+SMTP_PASSWORD=<Google app password>
+SMTP_FROM=vbank@mountaincre8.com
+~~~
+
+VBank requires STARTTLS on port 587. Configure and verify the sender address in Gmail if it differs from the SMTP account. [Gmail Send mail as](https://support.google.com/mail/answer/22370)
+
+Emails are queued in SQLite with the action and delivered by a background worker. Failed deliveries are retried up to three times. Inspect `merchant_email_outbox` for delivery states and error codes. Leaving the SMTP variables unset disables email delivery.
+
 ### SQLite and runtime settings
 
 | Environment variable | Default or purpose |
@@ -65,7 +83,6 @@ Omit **account_reference** when absent and encode a missing **payment_status** a
 | VBANK_HOST | 127.0.0.1 |
 | VBANK_ORIGIN | http://127.0.0.1:4310, used in links and callback validation |
 | VBANK_DB | data/vbank.sqlite, resolved from the app directory by default |
-| VBANK_DEMO_ACTIVITY | Set to 0 before first launch to skip sample transactions |
 | VBANK_WEBHOOK_ORIGINS | Empty by default, with outbound HTTPS delivery disabled |
 | VBANK_ADMIN_PASSWORD | Required when the public database still has the seeded Admin password. Use a unique password of 16–100 characters. |
 
@@ -77,7 +94,7 @@ The public URL is **https://vbank.mountaincre8.com**. On the deployment host, se
 
 Point DNS for **vbank.mountaincre8.com** at the deployment host and configure its HTTPS reverse proxy to forward requests for that hostname to **http://127.0.0.1:4310**. Use **https://vbank.mountaincre8.com/v3/api/** for the compatibility API and **https://vbank.mountaincre8.com/native/api/** for the native API. Checkout, QR codes, and integration downloads use the public origin.
 
-Sign in as **admin@virtualbank.test** with the configured administrator password. The public profile supports merchant self-registration and retains virtual payment fixtures. Use **npm start** for the local preview.
+The public profile supports merchant self-registration and retains virtual payment fixtures. Use **npm start** for the local preview.
 
 ## Run tests
 

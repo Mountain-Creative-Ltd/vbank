@@ -2,12 +2,12 @@
 
 VBank is free for developers to test card, MTN MoMo, and Airtel Money integrations with virtual funds. **Merchant → Documentation** shows requests and responses for all 37 operations. Download the OpenAPI file at **/openapi.json** or use the Postman collection and JavaScript SDK from the portal.
 
-| Environment | Pesapal-style API | Native API |
+| Environment | VBank Compatibility API | VBank Native API |
 | --- | --- | --- |
 | Local | http://127.0.0.1:4310/v3/api | http://127.0.0.1:4310/native/api |
 | Public deployment | https://vbank.mountaincre8.com/v3/api | https://vbank.mountaincre8.com/native/api |
 
-Use the compatibility API for Pesapal-style order, status, and notification fields. Use the native API for expanded transaction states, signed notifications, refund IDs, and advanced sandbox operations.
+Use the compatibility API for the basic order, status, and notification fields. Use the native API for expanded transaction states, signed notifications, refund IDs, and advanced sandbox operations.
 
 ## Set up a merchant application
 

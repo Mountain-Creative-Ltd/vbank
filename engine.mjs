@@ -101,12 +101,17 @@ function dateInput(value, label) {
   return date.toISOString()
 }
 
-export function engine(store, config) {
+export function engine(store, config, emailAudit) {
   const { get, all, run, atomic } = store
-  const audit = (app, actor, event, reference = null) => run(
-    'INSERT INTO audit(app_id,actor,event,reference,created_at) VALUES (?,?,?,?,?)',
-    app?.id ?? null, actor, event, reference, iso(app ? nowFor(app) : Date.now())
-  )
+  function audit(app, actor, event, reference = null, details, emailEvent = event) {
+    const date = iso(app ? nowFor(app) : Date.now())
+    const entry = run('INSERT INTO audit(app_id,actor,event,reference,created_at) VALUES (?,?,?,?,?)',
+      app?.id ?? null, actor, event, reference, date)
+    if (emailEvent) emailAudit?.(entry.lastInsertRowid,app,actor,emailEvent,reference,date,details)
+    return entry
+  }
+  const orderDetails = entry => ({ 'Merchant reference':entry.reference,
+    Amount:`${entry.currency} ${major(entry.amount,entry.currency).toFixed(currencies[entry.currency])}` })
   function loadApp(id, active = true) {
     const app = get('SELECT a.*, m.name merchant_name, m.fee_bps, m.payment_limit FROM apps a JOIN merchants m ON m.id=a.merchant_id WHERE a.id=?', id ?? '')
     ensure(app && (!active || app.state === 'ACTIVE'), 'Application is unavailable.', 404, 'not_found')
@@ -138,13 +143,13 @@ export function engine(store, config) {
   }
 
   const ipn = (app, id) => get('SELECT * FROM ipns WHERE app_id=? AND id=? AND active=1', app.id, id ?? '')
-  function defaultIpn(app) {
+  function defaultIpn(app, notify = true) {
     const existing = get("SELECT * FROM ipns WHERE app_id=? AND active=1 ORDER BY (url='local') DESC,rowid LIMIT 1", app.id)
     if (existing) return existing.id
-    return registerIpn(app, { url: 'local', ipn_notification_type: 'POST' }, 'compat').id
+    return registerIpn(app, { url: 'local', ipn_notification_type: 'POST' }, 'compat',notify).id
   }
 
-  function registerIpn(app, input, mode) {
+  function registerIpn(app, input, mode, notify = true) {
     const url = normalizeUrl(input.url, true)
     const method = input.ipn_notification_type
     ensure(['GET','POST'].includes(method), 'Choose GET or POST for notification delivery.')
@@ -152,7 +157,7 @@ export function engine(store, config) {
     if (existing) return existing
     const ipnId = randomUUID()
     run('INSERT INTO ipns VALUES (?,?,?,?,?,1)', ipnId, app.id, url, method, mode)
-    audit(app, app.id, 'IPN_REGISTERED', ipnId)
+    audit(app, app.id, 'IPN_REGISTERED', ipnId, undefined,notify ? 'IPN_REGISTERED' : null)
     return ipn(app, ipnId)
   }
 
@@ -195,8 +200,10 @@ export function engine(store, config) {
       run('INSERT INTO subscriptions(id,order_id,account_number,frequency,start_at,end_at,next_at) VALUES (?,?,?,?,?,?,?)',
         randomUUID(), orderId, account, details.frequency, start, end, start)
     }
-    audit(app, app.id, 'ORDER_CREATED', orderId)
-    return order(app, orderId)
+    const created = order(app, orderId)
+    audit(app, app.id, 'ORDER_CREATED', orderId, orderDetails(created), ['INVOICE','RECURRING'].includes(source) ? null : 'ORDER_CREATED')
+    if (input.subscription_details) audit(app, app.id, 'SUBSCRIPTION_CREATED', orderId, orderDetails(created))
+    return created
   }
 
   const orderColumns = 'o.*, p.instrument_id, p.status payment_state, p.confirmation, p.fee, p.reason, i.method, i.label instrument_label, i.customer_id, u.name customer_name, s.account_number subscription_account, s.id subscription_id'
@@ -250,7 +257,7 @@ export function engine(store, config) {
     run('UPDATE orders SET status=? WHERE id=?', state, original.id)
     const current = order(app, original.id)
     queue(app, current, event, time)
-    audit(app, instrument.customer_id, event + '_' + state, original.id)
+    audit(app, instrument.customer_id, event + '_' + state, original.id, orderDetails(current))
     return current
   }
 
@@ -260,7 +267,7 @@ export function engine(store, config) {
       run("UPDATE payments SET status='EXPIRED',updated_at=? WHERE order_id=?", iso(time), original.id)
       const current = order(app, original.id)
       queue(app, current, 'ORDER_EXPIRED', time)
-      audit(app, 'system', 'ORDER_EXPIRED', original.id)
+      audit(app, 'system', 'ORDER_EXPIRED', original.id, orderDetails(current))
       return current
     }
     return original
@@ -306,7 +313,7 @@ export function engine(store, config) {
         scenario === 'API_TIMEOUT' ? 'Payment response timed out after processing' : null, event)
     if (subscription) {
       run('UPDATE subscriptions SET instrument_id=?,consented_at=? WHERE id=?', instrument.id, iso(time), subscription.id)
-      if (paid.status === 'COMPLETED') activateSubscription(subscription, time)
+      if (paid.status === 'COMPLETED') activateSubscription(app, subscription, paid, time)
     }
     if (paid.status !== 'COMPLETED') return paid
     if (fixture === 'REVERSED') return reverse(app, paid)
@@ -326,9 +333,10 @@ export function engine(store, config) {
     return order(app, paid.id)
   }
 
-  function activateSubscription(subscription, time) {
+  function activateSubscription(app, subscription, payment, time) {
     const next = subscription.start_at > iso(time) ? subscription.start_at : nextPeriod(iso(time), subscription.frequency, subscription.start_at)
     run("UPDATE subscriptions SET state='ACTIVE',next_at=? WHERE id=?", next, subscription.id)
+    audit(app, app.id, 'SUBSCRIPTION_ACTIVATED', subscription.id, orderDetails(payment))
   }
 
   function resolve(app, original, input) {
@@ -338,7 +346,7 @@ export function engine(store, config) {
     ensure(['COMPLETED','FAILED','REJECTED'].includes(input.scenario), 'Choose COMPLETED, FAILED, or REJECTED.')
     const current = updatePayment(app, prior, get('SELECT * FROM instruments WHERE id=?', prior.instrument_id), input.scenario, nowFor(app))
     const subscription = get('SELECT * FROM subscriptions WHERE order_id=? AND consented_at IS NOT NULL', prior.id)
-    if (subscription && current.status === 'COMPLETED') activateSubscription(subscription, nowFor(app))
+    if (subscription && current.status === 'COMPLETED') activateSubscription(app, subscription, current, nowFor(app))
     return current
   }
 
@@ -351,7 +359,7 @@ export function engine(store, config) {
     run("UPDATE payments SET status='CANCELLED',updated_at=? WHERE order_id=?", iso(time), prior.id)
     const updated = order(app, prior.id)
     queue(app, updated, 'ORDER_CANCELLED', time)
-    audit(app, actor, 'ORDER_CANCELLED', prior.id)
+    audit(app, actor, 'ORDER_CANCELLED', prior.id, orderDetails(updated))
     return updated
   }
 
@@ -378,7 +386,7 @@ export function engine(store, config) {
     const time = iso(nowFor(app))
     run('INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?)', refund, paid.id, amount, 'REFUND_PENDING', mode,
       field(input.username, 'Requested by'), field(input.remarks, 'Refund reason', 200), time, time)
-    audit(app, app.id, 'REFUND_REQUESTED', refund)
+    audit(app, app.id, 'REFUND_REQUESTED', refund, orderDetails({ ...paid,amount }))
     queue(app, paid, 'REFUND_PENDING')
     return refundStatus(app, refund)
   }
@@ -414,7 +422,7 @@ export function engine(store, config) {
     run('UPDATE payments SET status=?,updated_at=? WHERE order_id=?', status, time, paid.id)
     run('UPDATE refunds SET state=?,updated_at=? WHERE id=?', success ? 'REFUNDED' : 'REFUND_FAILED', time, refundId)
     queue(app, order(app, paid.id), success ? status : 'REFUND_FAILED')
-    audit(app, actor, success ? 'REFUND_APPROVED' : 'REFUND_REJECTED', refund.id)
+    audit(app, actor, success ? 'REFUND_APPROVED' : 'REFUND_REJECTED', refund.id, orderDetails({ ...paid,amount:refund.amount }))
     return refundStatus(app, refundId)
   }
 
@@ -435,7 +443,7 @@ export function engine(store, config) {
     const state = !decision ? 'DISPUTED' : decision === 'chargeback' ? 'CHARGEBACK' : 'COMPLETED'
     run('UPDATE payments SET status=?,updated_at=? WHERE order_id=?', state, time, paid.id)
     queue(app, order(app, paid.id), state)
-    audit(app, actor, state, paid.id)
+    audit(app, actor, state, paid.id, orderDetails(paid), decision === 'dismiss' ? 'DISPUTE_DISMISSED' : state)
     return get('SELECT * FROM disputes WHERE order_id=?', paid.id)
   }
 
@@ -447,7 +455,7 @@ export function engine(store, config) {
     run("UPDATE orders SET status='REVERSED' WHERE id=?", paid.id)
     const result = order(app, paid.id)
     queue(app, result, 'PAYMENT_REVERSED')
-    audit(app, app.id, 'PAYMENT_REVERSED', paid.id)
+    audit(app, app.id, 'PAYMENT_REVERSED', paid.id, orderDetails(result))
     return result
   }
 
@@ -456,7 +464,7 @@ export function engine(store, config) {
     const { currency,amount } = paymentAmount(input)
     ensure(amount <= app.payment_limit, 'The amount exceeds the sandbox payment limit.')
     run('INSERT INTO links VALUES (?,?,?,?,?,1,?,?)', linkId, app.id, field(input.title || input.description, 'Title'), amount, currency, kind, iso(nowFor(app)))
-    audit(app, app.id, 'LINK_CREATED', linkId)
+    audit(app, app.id, 'LINK_CREATED', linkId, orderDetails({ currency,amount }), kind === 'QR' ? 'QR_CREATED' : 'LINK_CREATED')
     return get('SELECT * FROM links WHERE id=?', linkId)
   }
 
@@ -477,6 +485,7 @@ export function engine(store, config) {
     const expiry = due ?? iso(nowFor(app) + 30 * day)
     run('UPDATE orders SET expires_at=? WHERE id=?', expiry, payment.id)
     run('INSERT INTO invoices VALUES (?,?,?,?,?)', invoiceId, app.id, payment.id, recipient, due)
+    audit(app, app.id, 'INVOICE_CREATED', invoiceId, orderDetails(payment))
     return get('SELECT * FROM invoices WHERE id=?', invoiceId)
   }
 
@@ -488,7 +497,7 @@ export function engine(store, config) {
     const time = nowFor(app)
     journal(app, currency, 'SETTLEMENT', settlement, [['merchant', -amount], ['settled', amount]], time)
     run('INSERT INTO settlements VALUES (?,?,?,?,?,?)', settlement, app.id, amount, currency, 'COMPLETED', iso(time))
-    audit(app, app.id, 'SETTLEMENT_COMPLETED', settlement)
+    audit(app, app.id, 'SETTLEMENT_COMPLETED', settlement, orderDetails({ currency,amount }))
     return get('SELECT * FROM settlements WHERE id=?', settlement)
   }
 

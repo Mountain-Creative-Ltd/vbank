@@ -11,6 +11,7 @@ import { notifications } from './notifications.mjs'
 import { postmanCollection } from './postman.mjs'
 import { describeRoutes, openApi } from './api-reference.mjs'
 import { testCustomersWorkbook } from './sandbox-customer-workbook.mjs'
+import { merchantEmail, smtpTransport } from './merchant-email.mjs'
 import QRCode from 'qrcode'
 import MarkdownIt from 'markdown-it'
 
@@ -102,6 +103,7 @@ export function createApp(options = {}) {
     ensure(url.protocol === 'https:' && !url.username && !url.password, 'Webhook allowlist entries must be HTTPS origins.')
     return url.origin
   })) }
+  const transport = options.emailTransport ?? smtpTransport()
   const file = options.dbPath ?? process.env.VBANK_DB ?? fileURLToPath(new URL('data/vbank.sqlite', source))
   const store = openDatabase(file)
   const { get, all, run, atomic } = store
@@ -121,7 +123,8 @@ export function createApp(options = {}) {
       throw error
     }
   }
-  const bank = engine(store, config)
+  let email
+  const bank = engine(store, config, (...args) => email?.enqueue(...args))
   const inbox = notifications(store, config)
   const api = gateway(store, bank, inbox, config)
   const contract = openApi(api.reference, origin)
@@ -132,6 +135,7 @@ export function createApp(options = {}) {
       cardholder:sampleCard?.cardholder,card_currency:sampleCard?.currency } }
   const portal = portals(store, bank, api, inbox, config)
   if (local && options.demo !== false && process.env.VBANK_DEMO_ACTIVITY !== '0') portal.seedDashboard()
+  email = merchantEmail(store,origin,transport)
   const loginAttempts = new Map()
   const registrationAttempts = new Map()
 
@@ -208,7 +212,11 @@ export function createApp(options = {}) {
       }
       if (path === '/portal/session' && method === 'DELETE') {
         ensure(request.headers['sec-fetch-site'] !== 'cross-site', 'Request origin is not allowed.', 403)
-        run('DELETE FROM sessions WHERE token_hash=?', hash(token))
+        atomic(() => {
+          const user = portal.authenticate(token)
+          run('DELETE FROM sessions WHERE token_hash=?', hash(token))
+          if (user) bank.audit(null,user.id,'PORTAL_SIGN_OUT')
+        })
         return json(response, 200, {}, { 'set-cookie': authCookie('', origin.startsWith('https:')) })
       }
       if (path === '/portal/download/test-customers.xlsx' && method === 'GET') {
@@ -324,8 +332,16 @@ export function createApp(options = {}) {
     }
   }, 1000)
   timer.unref()
-  server.on('close', () => clearInterval(timer))
-  return { server, config, store, bank, inbox, api }
+  const emailTimer = setInterval(() => {
+    email.tick().catch(() => console.error('VBank merchant email worker could not process the queue.'))
+  }, 1000)
+  emailTimer.unref()
+  server.on('close', () => {
+    clearInterval(timer)
+    clearInterval(emailTimer)
+    email.stop()
+  })
+  return { server, config, store, bank, inbox, api, email }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

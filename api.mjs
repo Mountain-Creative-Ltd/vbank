@@ -82,9 +82,9 @@ export function gateway(store, bank, inbox, config) {
   post('PaymentLinks/Create', 'payments', ({ app, input }) => ok(linkView(bank.createLink(app, input, 'LINK'))))
   read('PaymentLinks/GetList', 'payments', ({ app }) => ok({ links: links(app) }))
   post('PaymentLinks/Deactivate', 'payments', ({ app, input }) => {
-    const changed = run('UPDATE links SET active=0 WHERE id=? AND app_id=? AND active=1', input.link_id ?? '', app.id)
-    ensure(changed.changes, 'Active payment link was not found.', 404, 'not_found')
-    bank.audit(app, app.id, 'LINK_DEACTIVATED', input.link_id)
+    const link = get('UPDATE links SET active=0 WHERE id=? AND app_id=? AND active=1 RETURNING id,kind', input.link_id ?? '', app.id)
+    ensure(link, 'Active payment link was not found.', 404, 'not_found')
+    bank.audit(app, app.id, 'LINK_DEACTIVATED', link.id, undefined,link.kind === 'QR' ? 'QR_DEACTIVATED' : 'LINK_DEACTIVATED')
     return ok({ link_id: input.link_id, state: 'INACTIVE' })
   })
   post('Invoices/Create', 'payments', ({ app, input }) => ok(invoiceView(app, bank.createInvoice(app, input))))
@@ -119,6 +119,7 @@ export function gateway(store, bank, inbox, config) {
   post('IPN/Retry', 'settings', ({ app, input }) => {
     const retry = inbox.retry(app, input.delivery_id)
     ensure(retry, 'Delivery is unavailable for replay.', 404, 'not_found')
+    bank.audit(app, app.id, 'IPN_REPLAY_QUEUED', retry)
     return ok({ delivery_id: retry })
   })
   post('Sandbox/Simulate', 'sandbox', ({ app, input, context }) => {
@@ -140,6 +141,7 @@ export function gateway(store, bank, inbox, config) {
     ensure(Number.isInteger(hours) && hours > 0 && hours <= 24 * 366, 'Advance time by 1–8784 whole hours.')
     run('UPDATE apps SET clock_offset=clock_offset+? WHERE id=?', hours * 3_600_000, app.id)
     const updated = bank.loadApp(app.id)
+    bank.audit(updated, app.id, 'SANDBOX_CLOCK_ADVANCED', app.id, { Hours:hours })
     return ok({ time: iso(nowFor(updated)), renewals_processed: bank.tick(updated) })
   })
   read('Sandbox/GetScenarios', 'sandbox', () => ok({ outcomes: paymentOutcomes, notifications: notificationRules,

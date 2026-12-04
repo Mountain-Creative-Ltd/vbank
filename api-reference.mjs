@@ -206,7 +206,7 @@ export function openApi(routes, origin) {
     Conflict:'The request conflicts with application or resource state.',UnsupportedMediaType:'Send application/json.' }
   return {
     openapi:'3.1.0',info:{title:'Virtual Bank Sandbox API',version:'1.0.0',
-      description:'Merchant API for sandbox payments. Use /v3 for Pesapal-style contracts and /native for extended responses.'},
+      description:'Merchant API for sandbox payments. Use /v3 for compatibility contracts and /native for extended responses.'},
     servers:[{ url:origin }],paths,
     components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer'},adminSession:{type:'apiKey',in:'cookie',name:'vbank_session'}},
       schemas:{ Error:{type:'object',required:['error','status'],properties:{status:{type:'string'},error:{type:'object',

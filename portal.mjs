@@ -226,12 +226,12 @@ export function portals(store, bank, api, inbox, config) {
     return accounts.map(account => ({ ...account, currency, balance: major(bank.balance(app, currency, 'instrument:' + account.id), currency) }))
   }
 
-  function createApplication(merchant, name, actor) {
+  function createApplication(merchant, name, actor, notify = true) {
     const appId = randomUUID()
     run('INSERT INTO apps(id,merchant_id,name,consumer_key,webhook_secret,created_at) VALUES (?,?,?,?,?,?)',
       appId, merchant, name, 'vb_test_' + id(), id(), iso(Date.now()))
     const app = bank.loadApp(appId)
-    bank.audit(app, actor, 'APPLICATION_CREATED', appId)
+    bank.audit(app, actor, 'APPLICATION_CREATED', appId, undefined,notify ? 'APPLICATION_CREATED' : null)
     return app
   }
 
@@ -246,8 +246,8 @@ export function portals(store, bank, api, inbox, config) {
     const testEmail = store.ensureTestEmail(merchant,name)
     run('INSERT INTO merchants(id,name) VALUES (?,?)', merchant, name)
     run('INSERT INTO branches VALUES (?,?,?)', randomUUID(), merchant, 'Head office')
-    const app = createApplication(merchant, appName, actor ?? merchant)
-    bank.defaultIpn(app)
+    const app = createApplication(merchant, appName, actor ?? merchant,false)
+    bank.defaultIpn(app,false)
     bank.audit(app, actor ?? merchant, actor ? 'MERCHANT_CREATED' : 'MERCHANT_REGISTERED', merchant)
     return { merchant_id:merchant, name, email, test_email:testEmail, application_name:app.name }
   }
@@ -335,7 +335,7 @@ export function portals(store, bank, api, inbox, config) {
           run('UPDATE apps SET state=? WHERE id=?', state, app.id)
           if (state !== 'ACTIVE') run('DELETE FROM tokens WHERE app_id=?', app.id)
         }
-        bank.audit(app, user.id, 'APPLICATION_' + action.toUpperCase(), app.id)
+        bank.audit(bank.loadApp(app.id,false), user.id, 'APPLICATION_' + action.toUpperCase(), app.id)
         return { message: 'Application updated.' }
       }
       if (section === 'credentials') {
@@ -376,9 +376,10 @@ export function portals(store, bank, api, inbox, config) {
       }
       if (section === 'payment-links' || section === 'qr') {
         if (action === 'create') return api.linkView(bank.createLink(app, input, section === 'qr' ? 'QR' : 'LINK'))
-        ensure(action === 'deactivate' && run('UPDATE links SET active=0 WHERE id=? AND app_id=?', input.link_id ?? '', app.id).changes,
-          'Payment link was not found.', 404)
-        bank.audit(app, user.id, 'LINK_DEACTIVATED', input.link_id)
+        const link = action === 'deactivate' && get('UPDATE links SET active=0 WHERE id=? AND app_id=? AND active=1 RETURNING id,kind',
+          input.link_id ?? '', app.id)
+        ensure(link, 'Active payment link was not found.', 404)
+        bank.audit(app, user.id, 'LINK_DEACTIVATED', link.id, undefined,link.kind === 'QR' ? 'QR_DEACTIVATED' : 'LINK_DEACTIVATED')
         return { message: 'Payment link deactivated.' }
       }
       if (section === 'invoices') return api.invoiceView(app, bank.createInvoice(app, input))
@@ -386,7 +387,7 @@ export function portals(store, bank, api, inbox, config) {
       if (section === 'subscriptions') return bank.changeSubscription(app, input.subscription_id, action, user.id)
       if (section === 'ipn-settings') {
         if (action === 'deactivate') {
-          ensure(run('UPDATE ipns SET active=0 WHERE id=? AND app_id=?', input.ipn_id ?? '', app.id).changes, 'IPN registration was not found.', 404)
+          ensure(run('UPDATE ipns SET active=0 WHERE id=? AND app_id=? AND active=1', input.ipn_id ?? '', app.id).changes, 'Active IPN registration was not found.', 404)
           bank.audit(app, user.id, 'IPN_DEACTIVATED', input.ipn_id)
           return { message: 'Registration deactivated.' }
         }
@@ -394,6 +395,7 @@ export function portals(store, bank, api, inbox, config) {
       }
       if (section === 'ipn-logs') {
         ensure(inbox.retry(app, input.delivery_id), 'Delivery is unavailable for replay.', 404)
+        bank.audit(app, user.id, 'IPN_REPLAY_QUEUED', input.delivery_id)
         return { message: 'Notification queued for replay.' }
       }
       if (section === 'simulation') {
@@ -408,6 +410,7 @@ export function portals(store, bank, api, inbox, config) {
           ensure(Number.isInteger(hours) && hours > 0 && hours <= 8784, 'Enter 1–8784 whole hours.')
           run('UPDATE apps SET clock_offset=clock_offset+? WHERE id=?', hours * 3600000, app.id)
           const updated = bank.loadApp(app.id)
+          bank.audit(updated, user.id, 'SANDBOX_CLOCK_ADVANCED', app.id, { Hours:hours })
           return { time: iso(nowFor(updated)), renewals_processed: bank.tick(updated) }
         }
         ensure(['DEFAULT', ...paymentOutcomes].includes(input.scenario) && notificationRules.includes(input.notification_rule), 'Unknown scenario or delivery rule.')
@@ -448,9 +451,9 @@ export function portals(store, bank, api, inbox, config) {
       if (section === 'team') {
         owner(user)
         if (action === 'disable') {
-          ensure(get('SELECT user_id FROM team WHERE user_id=? AND merchant_id=?', input.user_id ?? '', app.merchant_id),
-            'Team member was not found.', 404)
-          run('UPDATE users SET disabled=1 WHERE id=?', input.user_id)
+          ensure(run('UPDATE users SET disabled=1 WHERE id=? AND disabled=0 AND EXISTS' +
+            ' (SELECT 1 FROM team WHERE user_id=users.id AND merchant_id=?)', input.user_id ?? '', app.merchant_id).changes,
+          'Active team member was not found.', 404)
           run('DELETE FROM sessions WHERE user_id=?', input.user_id)
           bank.audit(app, user.id, 'TEAM_MEMBER_DISABLED', input.user_id)
           return { message: 'Team access disabled.' }
@@ -472,19 +475,19 @@ export function portals(store, bank, api, inbox, config) {
     })
   }
 
-  function issueSession(userId) {
+  function issueSession(userId, notify = true) {
     const token = id()
     const expiry = Date.now() + 8 * 3600000
     run('DELETE FROM sessions WHERE expires<=?', Date.now())
     run('INSERT INTO sessions VALUES (?,?,?)', hash(token), userId, expiry)
-    bank.audit(null, userId, 'PORTAL_SIGN_IN')
+    bank.audit(null, userId, 'PORTAL_SIGN_IN', null,undefined,notify ? 'PORTAL_SIGN_IN' : null)
     return token
   }
 
   function register(input) {
     const password = field(input.password, 'Password', 100)
     ensure(password.length >= 10 && password !== DEMO_PASSWORD, 'Choose a password of at least 10 characters distinct from the shared demo password.')
-    return atomic(() => issueSession(createMerchant(input,password,null).merchant_id))
+    return atomic(() => issueSession(createMerchant(input,password,null).merchant_id,false))
   }
 
   function login(input) {

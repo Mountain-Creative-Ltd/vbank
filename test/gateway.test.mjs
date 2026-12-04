@@ -9,7 +9,7 @@ import { createApp } from '../server.mjs'
 import { DEMO_PASSWORD, fixtureStatuses } from '../db.mjs'
 
 async function launch(t, dbPath = ':memory:', options = {}) {
-  const app = createApp({ dbPath, demo: false, ...options })
+  const app = createApp({ dbPath, demo: false, emailTransport:false, ...options })
   app.server.listen(0, '127.0.0.1')
   await once(app.server, 'listening')
   let closed = false
@@ -61,6 +61,72 @@ async function launch(t, dbPath = ':memory:', options = {}) {
   const instrumentNumber = id => app.store.get('SELECT number FROM fixture_numbers WHERE instrument_id=?',id).number
   return { ...app, close, request, login, authorize, orderBody, instrumentNumber }
 }
+
+test('merchant email follows committed actions, survives restart and retries without leaking credentials', async t => {
+  const directory = await mkdtemp(join(tmpdir(),'vbank-mail-'))
+  let app, restarted
+  try {
+    const path = join(directory,'merchant.sqlite')
+    const failed = []
+    const messages = []
+    app = await launch(t,path,{ emailTransport:{ sendMail:async message => {
+      failed.push(message)
+      throw Object.assign(new Error('temporary SMTP failure'),{ code:'ETIMEDOUT' })
+    } } })
+    const merchantAddress = 'merchant@vbank-mail-qa.dev'
+    const secondAddress = 'second@vbank-mail-qa.dev'
+    const password = 'VBank mail integration 2026!'
+    const register = email => app.request('/portal/register',{ body:{ name:'<QA merchant>',email,password } })
+    const signup = await register(merchantAddress)
+    const secondSignup = await register(secondAddress)
+    assert.equal(signup.code,201)
+    assert.equal(secondSignup.code,201)
+    await app.login('merchant001')
+    assert.deepEqual(app.store.all('SELECT recipient FROM merchant_email_outbox ORDER BY audit_id').map(row => row.recipient),
+      [merchantAddress,secondAddress])
+    const cookie = signup.headers.get('set-cookie').split(';')[0]
+    const appId = (await app.request('/portal/applications',{ cookie })).result.apps[0].id
+    const { token, consumer_secret:secret } = await app.authorize(cookie,appId)
+    const ipn = (await app.request('/v3/api/URLSetup/GetIpnList',{ token })).result[0].ipn_id
+    const body = app.orderBody('MAIL-ORDER',{ notification_id:ipn,billing_address:{ email_address:'buyer@vbank-mail-qa.dev' } })
+    const submit = '/v3/api/Transactions/SubmitOrderRequest'
+    const order = await app.request(submit,{ token,body,key:'mail-order' })
+    assert.equal(order.code,200)
+    assert.deepEqual((await app.request(submit,{ token,body,key:'mail-order' })).result,order.result)
+    assert.equal((await app.request(submit,{ token,body:{ ...body,id:'INVALID-MAIL',amount:-1 } })).code,400)
+    const tracking = order.result.order_tracking_id
+    const paid = await app.request('/public/checkout/' + tracking,{ body:{ instrument_number:'4242424242424242',test_status:'SUCCESS' } })
+    assert.equal(paid.result.order.state,'COMPLETED')
+    await app.email.tick()
+    assert.ok(failed.length >= 1)
+    const retry = app.store.get("SELECT * FROM merchant_email_outbox WHERE id=(SELECT id FROM merchant_email_outbox ORDER BY audit_id LIMIT 1)")
+    assert.equal(retry.state,'RETRY')
+    assert.equal(retry.error_code,'ETIMEDOUT')
+    const count = app.store.get('SELECT COUNT(*) total FROM merchant_email_outbox').total
+    assert.equal(count,5)
+
+    await app.close()
+    restarted = await launch(t,path,{ emailTransport:{ sendMail:async message => { messages.push(message) } } })
+    restarted.store.run("UPDATE merchant_email_outbox SET next_at=0 WHERE state='RETRY'")
+    for (let i = 0; i < count; i++) await restarted.email.tick()
+    assert.equal(restarted.store.get("SELECT COUNT(*) total FROM merchant_email_outbox WHERE state='SENT'").total,count)
+    assert.equal(messages.find(message => message.messageId === failed[0].messageId)?.to.address,merchantAddress)
+    assert.deepEqual(messages.filter(message => message.to.address === secondAddress).map(message => message.subject),
+      ['VBank Sandbox | Welcome to VBank'])
+    const payment = messages.find(message => message.subject === 'VBank Sandbox | Payment completed')
+    assert.equal(payment.to.address,merchantAddress)
+    assert.match(payment.text,/MAIL-ORDER/)
+    assert.match(payment.text,/RWF 10000/)
+    assert.match(payment.html,/&lt;QA merchant&gt;/)
+    for (const value of [password,secret,token,'4242424242424242','buyer@vbank-mail-qa.dev']) {
+      assert.equal(messages.some(message => message.text.includes(value) || message.html.includes(value)),false)
+    }
+  } finally {
+    await restarted?.close()
+    await app?.close()
+    await rm(directory,{ recursive:true,force:true })
+  }
+})
 
 test('public profile uses the custom HTTPS origin and refuses shared demo credentials', async t => {
   const origin = 'https://vbank.mountaincre8.com'

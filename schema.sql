@@ -136,6 +136,13 @@ CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, app_id TEXT REFERENCES apps(id), actor TEXT NOT NULL,
   event TEXT NOT NULL, reference TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS merchant_email_outbox (
+  id TEXT PRIMARY KEY, audit_id INTEGER NOT NULL UNIQUE REFERENCES audit(id), recipient TEXT NOT NULL,
+  subject TEXT NOT NULL, text_body TEXT NOT NULL, html_body TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('QUEUED','SENDING','RETRY','SENT','FAILED')),
+  attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, sent_at INTEGER, error_code TEXT
+);
+CREATE INDEX IF NOT EXISTS merchant_email_due ON merchant_email_outbox(state,next_at);
 CREATE TABLE IF NOT EXISTS idempotency (
   app_id TEXT NOT NULL REFERENCES apps(id), route TEXT NOT NULL, key TEXT NOT NULL,
   request_hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(app_id,route,key)

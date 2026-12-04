@@ -35,7 +35,7 @@ function playground(data) {
   const routes = data.routes.filter(route => route.scope && (route.scope !== 'admin' || state.user.role === 'admin'))
   return heading('API playground', info.playground[2]) + '<div class="grid-two">' +
     formPanel('Request','Uses the selected application’s portal access.',
-      pick('mode','API mode',[['v3','Pesapal-style'],['native','Native']],'v3') +
+      pick('mode','API mode',[['v3','Compatibility'],['native','Native']],'v3') +
       pick('endpoint','Endpoint',routes.map(route => [route.method + ' ' + route.path, route.method + ' ' + route.path])) +
       '<label>JSON payload or query parameters<textarea name="payload" rows="10" class="mono" spellcheck="false">{}</textarea></label>',
       'playground','Send request') +
@@ -355,7 +355,7 @@ function modalAction(action) {
   if (action === 'new-refund') return form('Request refund','An authorized user can approve the request in Refunds.','refunds',
     hidden('action','request') + field('confirmation_code','Confirmation code',row.confirmation_code || '') +
     field('amount','Amount',row.amount ?? '','number').replace('type="number"','type="number" step="0.01" min="0.01"') +
-    pick('mode','Refund rules',[['compat','Pesapal-style'],['native','Extended sandbox']],'compat') +
+    pick('mode','Refund rules',[['compat','Compatibility'],['native','Extended sandbox']],'compat') +
     field('remarks','Reason'),'Request refund',app)
   if (action === 'new-settlement') return form('Request settlement','A virtual settlement reduces the selected application’s available balance.','settlements',
     amountFields(false),'Request settlement')
@@ -363,7 +363,7 @@ function modalAction(action) {
     hidden('action','create') + field('name','Application name') + (state.user.role === 'admin' ? field('merchant_id','Merchant ID','MER-001') : ''),'Create application')
   if (action === 'new-ipn') return form('Register IPN destination','Enter local for the sandbox inbox or an approved HTTPS URL.','ipn-settings',
     hidden('action','create') + field('url','Destination','local') + pick('ipn_notification_type','Delivery method',['POST','GET'],'POST') +
-    pick('mode','Payload format',[['compat','Pesapal-style'],['native','Signed native webhook']],'compat'),'Register IPN')
+    pick('mode','Payload format',[['compat','Compatibility'],['native','Signed native webhook']],'compat'),'Register IPN')
   if (action === 'new-branch') return form('Add branch','','branches',field('name','Branch name'),'Add branch')
   if (action === 'new-member') return form('Add team member','Use a .test email and a temporary password with at least 12 characters.','team',
     field('name','Name') + field('email','Sandbox email','','email') + field('password','Temporary password','','password') +

@@ -7,9 +7,9 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node server.mjs",
+    "start": "node --env-file-if-exists=.env server.mjs",
     "start:public": "node --env-file=deploy/public.env server.mjs",
-    "dev": "node --watch server.mjs",
+    "dev": "node --env-file-if-exists=.env --watch server.mjs",
     "test": "node --test"
   },
   "dependencies": {
@@ -17,6 +17,7 @@
     "jsqr": "^1.4.0",
     "lucide": "npm:lucide-static@^0.577.0",
     "markdown-it": "^15.0.3",
+    "nodemailer": "^10.6.3",
     "qrcode": "^1.5.4",
     "write-excel-file": "^4.1.1"
   },
